@@ -122,4 +122,15 @@ describe('official giving imports', () => {
     const changed = await preview(db, csv('120'));
     expect(changed).toMatchObject({ added: 0, updated: 1, unchanged: 0 });
   });
+  it('keeps a recorded check number and note when Breeze sends none', async () => {
+    const db = database();
+    db.sql.exec("INSERT INTO people VALUES(3,'9','Test','Donor')");
+    const first = await preview(db, 'Payment ID,Date,Amount,Fund(s),Person ID,Check Number,Note\n101,2026-01-04,100,1 General,9,4321,Memo');
+    await applyImport(db, first.id, 'admin@example.test', 0);
+    const same = await preview(db, 'Payment ID,Date,Amount,Fund(s),Person ID\n101,2026-01-04,100,1 General,9');
+    expect(same).toMatchObject({ unchanged: 1, updated: 0 });
+    const changed = await preview(db, 'Payment ID,Date,Amount,Fund(s),Person ID\n101,2026-01-04,120,1 General,9');
+    await applyImport(db, changed.id, 'admin@example.test', 0);
+    expect(db.sql.prepare('SELECT amount, check_number, notes FROM giving_entries').get()).toMatchObject({ amount: 12000, check_number: '4321', notes: 'Memo' });
+  });
 });
