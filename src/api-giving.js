@@ -371,8 +371,9 @@ if (seg === 'giving/letters/status' && method === 'GET') {
        FROM people p
        JOIN giving_entries ge ON ge.person_id=p.id
        JOIN giving_batches gb ON ge.batch_id=gb.id
-       WHERE p.active=1
-         AND NOT (ge.amount = 0 AND ge.original_amount_cents > 0)
+       -- Everyone who gave gets a statement: members or not, and people since marked inactive
+       -- (moved away, died) too, because a tax statement is still owed for what they gave.
+       WHERE NOT (ge.amount = 0 AND ge.original_amount_cents > 0)
          AND substr(COALESCE(NULLIF(ge.contribution_date,''), gb.batch_date),1,4)=?
        GROUP BY p.id
        -- A giver whose gifts were all voided or refunded has nothing to acknowledge.
@@ -406,6 +407,14 @@ if (seg === 'giving/letters/status' && method === 'GET') {
   ).bind(year, letterType, channel).all()).results || [];
   const sentKeys = new Set(sentRows.map(r => r.recipient_key));
   const merged = mergeLetterRecipients(givers, households, scope, sentKeys, channel);
+  // Gifts this year with no donor attached appear on no statement. Count them so the letters
+  // screen can warn before statements go out (usually Breeze donors not yet linked in Connect).
+  const unassigned = await db.prepare(
+    `SELECT COUNT(*) AS gifts, COALESCE(SUM(ge.amount),0) AS cents
+       FROM giving_entries ge JOIN giving_batches gb ON ge.batch_id=gb.id
+      WHERE ge.person_id IS NULL AND ge.amount > 0
+        AND substr(COALESCE(NULLIF(ge.contribution_date,''), gb.batch_date),1,4)=?`
+  ).bind(String(year)).first().catch(() => null);
   // Thread the household's resolved recipient person id back onto each household row so the
   // frontend can render/send its statement without a second lookup.
   const hhPid = {};
@@ -413,7 +422,7 @@ if (seg === 'giving/letters/status' && method === 'GET') {
   for (const r of merged.recipients) {
     if (r.kind === 'household') r.recipient_person_id = hhPid[r.recipient_key] || null;
   }
-  return json({ year, letter_type: letterType, channel, scope, ...merged });
+  return json({ year, letter_type: letterType, channel, scope, ...merged, unassigned: { gifts: unassigned?.gifts || 0, cents: unassigned?.cents || 0 } });
 }
 
 // Record a letter send/print without emailing (print channel, or marking an emailed letter

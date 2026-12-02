@@ -488,23 +488,14 @@ export const HTML_TABS_1 = String.raw`<!-- ═══ HOME / DASHBOARD TAB ══
     </div>
     <!-- Breeze Giving Sync Card -->
     <div class="import-card require-finance" style="margin-bottom:14px;">
-      <h3>Breeze Giving Sync</h3>
-      <p style="font-size:.85rem;color:var(--warm-gray);margin:0 0 8px;">Pull contribution records from the Breeze account log. Already-imported contributions are skipped (safe to re-sync). Groups by Breeze batch number. Fund names can be renamed in Settings &rarr; Import/Export after import.</p>
+      <h3>Breeze Giving</h3>
+      <p style="font-size:.9rem;margin:0 0 8px;"><strong>Importing gifts from Breeze now happens in Finance.</strong> Open <a href="https://finance.timothystl.org/?section=data&amp;page=giving-imports" target="_blank" rel="noopener">Finance &rarr; Data &amp; Imports &rarr; Giving imports</a>, choose the dates, and press Import. Already-imported gifts are recognized and left as they are. The dates below are still used by the audit log download.</p>
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;align-items:center;">
         <div class="field" style="margin:0;"><label>From</label><input type="date" id="giving-sync-from" name="giving-sync-from" style="font-size:.85rem;padding:4px 8px;"></div>
         <div class="field" style="margin:0;"><label>To</label><input type="date" id="giving-sync-to" name="giving-sync-to" style="font-size:.85rem;padding:4px 8px;"></div>
       </div>
-      <button class="btn-primary" onclick="runBreezeGivingSync()">Sync Date Range</button>
       <div class="import-status" id="giving-sync-status"></div>
       <pre id="giving-sync-diagnostics" style="display:none;margin-top:10px;padding:10px;background:var(--page);border:1px solid var(--border);border-radius:6px;font-size:.72rem;overflow:auto;max-height:400px;white-space:pre-wrap;word-break:break-all;"></pre>
-      <div style="margin-top:12px;">
-        <p style="margin:0 0 8px;"><strong>Sync All History</strong> — loops through every year from start year to today, one year at a time.</p>
-        <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;">
-          <div class="field" style="margin:0;"><label>Start Year</label><input type="number" id="giving-sync-start-year" name="giving-sync-start-year" value="2020" min="2000" max="2099" style="width:90px;font-size:.85rem;padding:4px 8px;"></div>
-        </div>
-        <button class="btn-primary" id="giving-all-btn" onclick="runBreezeGivingAll()">Sync All History</button>
-        <div class="import-status" id="giving-all-status"></div>
-      </div>
       <div style="margin-top:12px;">
         <p style="margin:0 0 8px;"><strong>Breeze Audit Log Export</strong> — Download every contribution-related event from Breeze (added, updated, deleted) as a CSV for reconciliation. Uses the same date range as the sync above.</p>
         <button class="btn-secondary" onclick="downloadBreezeAuditLog()">Download Audit Log CSV</button>

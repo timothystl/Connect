@@ -1,5 +1,5 @@
 import { makeBreezeClient } from './breeze.js';
-import { normalizeGift, giftsFromCsv, day } from './giving-import-format.js';
+import { normalizeGift, giftsFromCsv, day, setAsideNegative } from './giving-import-format.js';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS giving_import_jobs (id TEXT PRIMARY KEY, actor TEXT NOT NULL, source TEXT NOT NULL, payload TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
@@ -26,11 +26,30 @@ async function currentPayments(db, ids) {
   }
   return found;
 }
+// A Breeze donor number that is blank must never match a person. Connect stores "no Breeze number"
+// as '', so a plain breeze_id=? lookup with '' would hand an anonymous gift to whichever
+// Connect-only person happens to come first.
+const PERSON_FOR_REF = "(SELECT id FROM people WHERE breeze_id=? AND breeze_id!='' LIMIT 1)";
+// Older jobs stored a bare list of items; newer ones also keep the set-aside refunds.
+function parsePayload(text) {
+  const parsed = JSON.parse(text);
+  return Array.isArray(parsed) ? { items: parsed, skipped: [] } : { items: parsed.items || [], skipped: parsed.skipped || [] };
+}
+// True when Connect already holds exactly this payment, so applying it would change nothing.
+function sameGift(gift, before, fundIds, peopleIds) {
+  if (!before.length || before.length !== gift.funds.length) return false;
+  const personId = gift.personRef ? (peopleIds.get(gift.personRef) ?? null) : null;
+  return gift.funds.every((f, i) => before[i].fund_id === (fundIds.get(f.ref) ?? -1) && before[i].amount === f.cents)
+    && before.every((r) => r.contribution_date === gift.date && (r.person_id ?? null) === personId && (r.method || '') === gift.method
+      && (r.notes || '') === gift.note && (r.check_number || '') === gift.check && String(r.breeze_id) === gift.id)
+    && (gift.feeCents == null || (before[0].fee_cents || 0) === gift.feeCents);
+}
 function protectedGift(old) { return old.some(r => r.voided_at || r.refunded_cents > 0 || r.changes > 0 || r.deposit_id || r.deposit_links || r.external_txn_id || r.reconcile_status === 'reconciled'); }
 
 export async function prepareImport(db, env, actor, input) {
   let gifts;
-  if (input.source === 'csv') gifts = giftsFromCsv(String(input.csv || ''));
+  const skipped = [];
+  if (input.source === 'csv') gifts = giftsFromCsv(String(input.csv || ''), skipped);
   else if (input.source === 'breeze') {
     const start = day(input.start), end = day(input.end);
     if (start > end || (Date.parse(end) - Date.parse(start)) / 86400000 > 31) throw new Error('Choose a date range of at most 32 days.');
@@ -40,17 +59,20 @@ export async function prepareImport(db, env, actor, input) {
     if (!res.ok) throw new Error(`Breeze could not be read (${res.status}). No gifts changed.`);
     const raw = await res.json();
     if (!Array.isArray(raw) || raw.length >= 10000) throw new Error('Breeze returned an incomplete or capped response. Choose a smaller date range.');
-    gifts = raw.map(normalizeGift);
+    gifts = raw.filter((r) => { const neg = setAsideNegative(r); if (neg) skipped.push(neg); return !neg; }).map(normalizeGift);
     if (gifts.some(g => g.date < start || g.date > end) || new Set(gifts.map(g => g.id)).size !== gifts.length) throw new Error('Breeze returned inconsistent dates or repeated payments. No gifts changed.');
   } else throw new Error('Choose Breeze or CSV.');
   await ensureImportSchema(db);
   const prepared = [];
   const existing = await currentPayments(db, gifts.map(g => g.id));
+  const fundIds = new Map((await rows(db, "SELECT id,breeze_id FROM funds WHERE COALESCE(breeze_id,'')!='' ORDER BY id DESC")).map(f => [String(f.breeze_id), f.id]));
+  const peopleIds = new Map((await rows(db, "SELECT id,breeze_id FROM people WHERE COALESCE(breeze_id,'')!='' ORDER BY id DESC")).map(p => [String(p.breeze_id), p.id]));
   for (const gift of gifts) {
     const before = existing.get(gift.id) || [];
-    prepared.push({ gift, before, protected: protectedGift(before) });
+    const isProtected = protectedGift(before);
+    prepared.push({ gift, before, protected: isProtected, unchanged: !isProtected && sameGift(gift, before, fundIds, peopleIds) });
   }
-  const payload = JSON.stringify(prepared);
+  const payload = JSON.stringify({ items: prepared, skipped });
   if (new TextEncoder().encode(payload).length > 1500000) throw new Error('This preview is too large. Choose a smaller date range or file.');
   const id = crypto.randomUUID();
   await db.prepare('INSERT INTO giving_import_jobs(id,actor,source,payload) VALUES(?,?,?,?)').bind(id, actor, input.source, payload).run();
@@ -61,11 +83,15 @@ export async function readImport(db, id, includeGifts = true) {
   await ensureImportSchema(db);
   const job = await db.prepare('SELECT * FROM giving_import_jobs WHERE id=?').bind(id).first();
   if (!job) throw new Error('Import not found.');
-  const items = JSON.parse(job.payload);
+  const { items, skipped } = parsePayload(job.payload);
   const people = new Map((await rows(db, 'SELECT id,breeze_id FROM people WHERE breeze_id != ?', '')).map(p => [String(p.breeze_id), p.id]));
   return { id: job.id, source: job.source, cursor: job.cursor, total: items.length, complete: job.cursor === items.length, cents: items.reduce((s, i) => s + i.gift.cents, 0), protected: items.filter(i => i.protected).length,
+    added: items.filter(i => !i.protected && !i.before.length).length,
+    updated: items.filter(i => !i.protected && !i.unchanged && i.before.length).length,
+    unchanged: items.filter(i => i.unchanged).length,
+    skipped,
     unmatched: [...new Set(items.filter(i => i.gift.personRef && !people.has(i.gift.personRef)).map(i => i.gift.personRef))],
-    gifts: includeGifts ? items.map(i => ({ paymentId: i.gift.id, date: i.gift.date, cents: i.gift.cents, funds: i.gift.funds.map(f => `${f.name || f.ref}: ${(f.cents / 100).toFixed(2)}`).join('; '), action: i.protected ? 'Kept: local correction or deposit' : i.before.length ? 'Refresh imported gift' : 'Add gift' })) : [] };
+    gifts: includeGifts ? items.map(i => ({ paymentId: i.gift.id, date: i.gift.date, cents: i.gift.cents, funds: i.gift.funds.map(f => `${f.name || f.ref}: ${(f.cents / 100).toFixed(2)}`).join('; '), action: i.protected ? 'Kept: local correction or deposit' : i.unchanged ? 'Already imported' : i.before.length ? 'Update imported gift' : 'Add gift' })) : [] };
 }
 
 // A chunk is one D1 transaction, including its audit trail and progress cursor. Retries cannot
@@ -75,12 +101,15 @@ export async function applyImport(db, id, actor, expectedCursor) {
   const job = await db.prepare('SELECT * FROM giving_import_jobs WHERE id=?').bind(id).first();
   if (!job) throw new Error('Import not found.');
   if (job.actor !== actor) throw new Error('Only the person who previewed this import can apply it.');
-  const items = JSON.parse(job.payload);
+  const { items } = parsePayload(job.payload);
   if (job.cursor !== expectedCursor) return readImport(db, id, false);
   if (job.cursor === items.length) return readImport(db, id, false);
   let stop = job.cursor, fundCount = 0;
-  while (stop < items.length && stop < job.cursor + 10) {
-    const next = items[stop].gift.funds.length;
+  // Gifts already identical in Connect write nothing, so a chunk may cover more of them.
+  let writing = 0;
+  while (stop < items.length && writing < 10 && stop < job.cursor + 200) {
+    const next = items[stop].unchanged || items[stop].protected ? 0 : items[stop].gift.funds.length;
+    if (next) writing++;
     if (stop > job.cursor && fundCount + next > 100) break;
     fundCount += next;
     stop++;
@@ -94,7 +123,7 @@ export async function applyImport(db, id, actor, expectedCursor) {
   guard('SELECT CASE WHEN cursor=? THEN 1 ELSE 0 END FROM giving_import_jobs WHERE id=?', [job.cursor, id]);
   for (const item of items.slice(job.cursor, stop)) {
     const { gift: g, before } = item;
-    if (item.protected) {
+    if (item.protected || item.unchanged) {
       statements.push(db.prepare('INSERT INTO giving_import_people(payment_id,person_ref) VALUES(?,?) ON CONFLICT(payment_id) DO NOTHING').bind(g.id, g.personRef));
       continue;
     }
@@ -113,9 +142,9 @@ export async function applyImport(db, id, actor, expectedCursor) {
       statements.push(db.prepare(`UPDATE funds SET breeze_id=? WHERE id=(SELECT MIN(id) FROM funds WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) AND COALESCE(breeze_id,'')='' HAVING COUNT(*)=1) AND NOT EXISTS(SELECT 1 FROM funds WHERE breeze_id=?)`).bind(f.ref, f.name, f.ref));
       statements.push(db.prepare(`INSERT INTO funds(name,breeze_id,active,sort_order) SELECT ?,?,1,99 WHERE NOT EXISTS(SELECT 1 FROM funds WHERE breeze_id=?)`).bind(f.name || `Breeze Fund ${f.ref}`, f.ref, f.ref));
       if (before[fundIndex]) {
-        statements.push(db.prepare(`UPDATE giving_entries SET person_id=(SELECT id FROM people WHERE breeze_id=? LIMIT 1), fund_id=(SELECT id FROM funds WHERE breeze_id=? ORDER BY id LIMIT 1), amount=?,method=?,check_number=?,notes=?,breeze_id=?,contribution_date=?,fee_cents=? WHERE id=?`).bind(g.personRef, f.ref, f.cents, g.method, g.check, g.note, g.id, g.date, fee, before[fundIndex].id));
+        statements.push(db.prepare(`UPDATE giving_entries SET person_id=${PERSON_FOR_REF}, fund_id=(SELECT id FROM funds WHERE breeze_id=? ORDER BY id LIMIT 1), amount=?,method=?,check_number=?,notes=?,breeze_id=?,contribution_date=?,fee_cents=? WHERE id=?`).bind(g.personRef, f.ref, f.cents, g.method, g.check, g.note, g.id, g.date, fee, before[fundIndex].id));
       } else statements.push(db.prepare(`INSERT INTO giving_entries(batch_id,person_id,fund_id,amount,method,check_number,notes,breeze_id,contribution_date,fee_cents)
-        VALUES(COALESCE(?,(SELECT id FROM giving_batches WHERE description=? ORDER BY id LIMIT 1)),(SELECT id FROM people WHERE breeze_id=? LIMIT 1),(SELECT id FROM funds WHERE breeze_id=? ORDER BY id LIMIT 1),?,?,?,?,?,?,?)`).bind(batchId || null, batchDescription, g.personRef, f.ref, f.cents, g.method, g.check, g.note, g.id, g.date, fee));
+        VALUES(COALESCE(?,(SELECT id FROM giving_batches WHERE description=? ORDER BY id LIMIT 1)),${PERSON_FOR_REF},(SELECT id FROM funds WHERE breeze_id=? ORDER BY id LIMIT 1),?,?,?,?,?,?,?)`).bind(batchId || null, batchDescription, g.personRef, f.ref, f.cents, g.method, g.check, g.note, g.id, g.date, fee));
     }
     for (const surplus of before.slice(g.funds.length)) statements.push(db.prepare('DELETE FROM giving_entries WHERE id=?').bind(surplus.id));
     statements.push(db.prepare('INSERT INTO giving_import_people(payment_id,person_ref) VALUES(?,?) ON CONFLICT(payment_id) DO UPDATE SET person_ref=excluded.person_ref').bind(g.id, g.personRef));

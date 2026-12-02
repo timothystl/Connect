@@ -83,4 +83,43 @@ describe('official giving imports', () => {
     const text = csv();
     expect(() => giftsFromCsv(text + '\n' + text.split('\n')[1])).toThrow(/repeated/);
   });
+  it('never credits a gift with no Breeze donor number to a Connect-only person', async () => {
+    const db = database();
+    db.sql.exec("INSERT INTO people VALUES(1,'','Added','In Connect')");
+    const job = await preview(db, 'Payment ID,Date,Amount,Fund(s)\n101,2026-01-04,50,1 General');
+    await applyImport(db, job.id, 'admin@example.test', 0);
+    expect(db.sql.prepare('SELECT person_id FROM giving_entries').get().person_id).toBeNull();
+    const again = await preview(db, 'Payment ID,Date,Amount,Fund(s),Person ID\n101,2026-01-04,50,1 General,');
+    await applyImport(db, again.id, 'admin@example.test', 0);
+    expect(db.sql.prepare('SELECT person_id FROM giving_entries').get().person_id).toBeNull();
+  });
+  it('sets refunds and other negative amounts aside instead of failing the whole import', async () => {
+    const db = database();
+    const job = await preview(db, `${csv()}\n102,2026-01-05,-25.00,"1 General",9,`);
+    expect(job.total).toBe(1);
+    expect(job.skipped).toEqual([{ paymentId: '102', date: '2026-01-05', cents: -2500, personRef: '9' }]);
+    await applyImport(db, job.id, 'admin@example.test', 0);
+    expect(db.sql.prepare('SELECT SUM(amount) AS n FROM giving_entries').get().n).toBe(10000);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => Response.json([{ id: 103, paid_on: '2026-01-06', amount: '-10.00', person_id: '9', funds: [{ fund_id: 1, amount: '-10.00' }] }, { id: 104, paid_on: '2026-01-06', amount: '20', person_id: '9', funds: [{ fund_id: 1, name: 'General', amount: '20' }] }]);
+    try {
+      const breeze = await prepareImport(db, { BREEZE_SUBDOMAIN: 'example', BREEZE_API_KEY: 'test-only' }, 'admin@example.test', { source: 'breeze', start: '2026-01-01', end: '2026-01-31' });
+      expect(breeze.total).toBe(1);
+      expect(breeze.skipped.map(x => x.paymentId)).toEqual(['103']);
+    } finally { globalThis.fetch = originalFetch; }
+  });
+  it('recognizes gifts already imported unchanged and writes nothing for them', async () => {
+    const db = database();
+    db.sql.exec("INSERT INTO people VALUES(3,'9','Test','Donor')");
+    const first = await preview(db);
+    expect(first).toMatchObject({ added: 1, updated: 0, unchanged: 0 });
+    await applyImport(db, first.id, 'admin@example.test', 0);
+    const again = await preview(db);
+    expect(again).toMatchObject({ added: 0, updated: 0, unchanged: 1 });
+    expect(again.gifts[0].action).toBe('Already imported');
+    await applyImport(db, again.id, 'admin@example.test', 0);
+    expect(db.sql.prepare('SELECT COUNT(*) AS n FROM giving_import_history').get().n).toBe(1);
+    const changed = await preview(db, csv('120'));
+    expect(changed).toMatchObject({ added: 0, updated: 1, unchanged: 0 });
+  });
 });

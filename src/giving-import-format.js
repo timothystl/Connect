@@ -31,6 +31,16 @@ export function normalizeGift(r) {
   if (funds.some(f => !/^\d+$/.test(f.ref)) || new Set(funds.map(f => f.ref)).size !== funds.length || funds.reduce((s, f) => s + f.cents, 0) !== total) throw new Error(`Payment ${id}: fund allocations must be unique and sum exactly to the gift.`);
   return { id, personRef: String(r.person_id || '').trim(), date: day(r.paid_on || r.date), cents: total, feeCents: r.fee == null || r.fee === '' ? null : cents(r.fee), funds, method: method(r.method), check: String(r.check_number || '').slice(0, 40), note: String(r.note || '').slice(0, 300), batch: String(r.num || r.batch || '').slice(0, 80) };
 }
+// A negative amount from Breeze is a refund or adjustment, not a gift. It is set aside (never
+// imported) and listed so staff can record it as a refund on the original gift. Returns the
+// set-aside line, or null when the amount is not negative.
+export function setAsideNegative(r) {
+  const s = String(r?.amount ?? '').replace(/[$,\s]/g, '');
+  if (!/^-\d+(?:\.\d{1,2})?$/.test(s)) return null;
+  let date = '';
+  try { date = day(r.paid_on || r.date); } catch { date = String(r.paid_on || r.date || '').slice(0, 10); }
+  return { paymentId: String(r.id ?? '').trim().slice(0, 40), date, cents: Math.round(Number(s) * 100), personRef: String(r.person_id || '').trim().replace(/\.0$/, '').slice(0, 40) };
+}
 export function parseCsv(text) {
   const delimiter = text.slice(0, text.indexOf('\n') < 0 ? text.length : text.indexOf('\n')).includes('\t') ? '\t' : ',';
   const rows = []; let row = [], field = '', quoted = false;
@@ -45,7 +55,7 @@ export function parseCsv(text) {
   row.push(field.trim()); if (row.some(Boolean)) rows.push(row);
   return rows;
 }
-export function giftsFromCsv(text) {
+export function giftsFromCsv(text, setAside = null) {
   if (new TextEncoder().encode(text).length > 1000000) throw new Error('Upload at most 1 MB at a time.');
   const rows = parseCsv(text.replace(/^\uFEFF/, ''));
   const header = rows.shift()?.map(s => s.toLowerCase().replace(/[^a-z0-9]/g, ' ').trim()) || [];
@@ -57,12 +67,14 @@ export function giftsFromCsv(text) {
     try {
       if (row.length !== header.length) throw new Error('Column count does not match the header.');
       const amount = row[idx.amount];
+      const negative = setAside && setAsideNegative({ id: row[idx.id], date: row[idx.date], amount, person_id: idx.person < 0 ? '' : row[idx.person] });
+      if (negative) { setAside.push(negative); continue; }
       const funds = row[idx.funds].split(/,\s*(?=\d+\s)/).map(s => {
         const m = s.match(/^(\d+)\s+(.+?)(?:\s+\(([\d,.]+)\))?$/);
         if (!m) throw new Error('Each fund needs its Breeze number and name.');
         return { fund_id: m[1], name: m[2], amount: m[3] };
       });
-      const gift = normalizeGift({ id: row[idx.id], date: row[idx.date], amount, funds, person_id: (row[idx.person] || '').replace(/\.0$/, ''), method: row[idx.method], num: row[idx.batch], check_number: row[idx.check], note: row[idx.note] });
+      const gift = normalizeGift({ id: row[idx.id], date: row[idx.date], amount, funds, person_id: (idx.person < 0 ? '' : row[idx.person] || '').replace(/\.0$/, ''), method: row[idx.method], num: row[idx.batch], check_number: row[idx.check], note: row[idx.note] });
       const old = gifts.get(gift.id);
       if (old) {
         if (old.date !== gift.date || old.personRef !== gift.personRef || old.method !== gift.method || old.batch !== gift.batch || gift.funds.some(f => old.funds.some(o => o.ref === f.ref))) throw new Error('Conflicting or repeated payment/fund row.');
@@ -70,6 +82,6 @@ export function giftsFromCsv(text) {
       } else gifts.set(gift.id, gift);
     } catch (e) { throw new Error(`CSV row ${i + 2}: ${e.message}`); }
   }
-  if (!gifts.size || gifts.size > 5000) throw new Error('Choose a file containing 1 to 5,000 payments.');
+  if ((!gifts.size && !setAside?.length) || gifts.size > 5000) throw new Error('Choose a file containing 1 to 5,000 payments.');
   return [...gifts.values()];
 }
