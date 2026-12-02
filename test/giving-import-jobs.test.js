@@ -133,4 +133,37 @@ describe('official giving imports', () => {
     await applyImport(db, changed.id, 'admin@example.test', 0);
     expect(db.sql.prepare('SELECT amount, check_number, notes FROM giving_entries').get()).toMatchObject({ amount: 12000, check_number: '4321', notes: 'Memo' });
   });
+  it('fills check numbers from Breeze’s activity log, and backfills gifts imported without one', async () => {
+    const db = database();
+    const env = { BREEZE_SUBDOMAIN: 'example', BREEZE_API_KEY: 'test-only' };
+    const gifts = [{ id: 201, paid_on: '2026-02-01', amount: '50', person_id: '', funds: [{ fund_id: 1, name: 'General', amount: '50' }] },
+      { id: 202, paid_on: '2026-02-02', amount: '25', person_id: '', funds: [{ fund_id: 1, name: 'General', amount: '25' }] }];
+    let log = { contribution_added: [{ object_json: '201', details: JSON.stringify({ check_number: '1111' }) }, { object_json: '202', details: { check_number: '2222' } }],
+      bulk_import_contributions: [], contribution_updated: [{ object_json: '201', details: JSON.stringify({ check_number: '1112' }) }] };
+    const originalFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url) => {
+      const u = new URL(url); calls.push(u);
+      if (u.pathname.endsWith('/giving/list')) return Response.json(gifts);
+      if (u.pathname.endsWith('/account/list_log')) return log ? Response.json(log[u.searchParams.get('action')] || []) : new Response('no', { status: 500 });
+      return new Response('{}', { status: 404 });
+    };
+    const run = () => prepareImport(db, env, 'admin@example.test', { source: 'breeze', start: '2026-02-01', end: '2026-02-28' });
+    try {
+      log = null;
+      const without = await run();
+      expect(without.notices).toHaveLength(1);
+      await applyImport(db, without.id, 'admin@example.test', 0);
+      expect(db.sql.prepare("SELECT GROUP_CONCAT(check_number,'|') AS c FROM giving_entries").get().c).toBe('|');
+      log = { contribution_added: [{ object_json: '201', details: JSON.stringify({ check_number: '1111' }) }, { object_json: '202', details: { check_number: '2222' } }],
+        bulk_import_contributions: [], contribution_updated: [{ object_json: '201', details: JSON.stringify({ check_number: '1112' }) }] };
+      const withLog = await run();
+      expect(withLog).toMatchObject({ notices: [], updated: 2, unchanged: 0 });
+      await applyImport(db, withLog.id, 'admin@example.test', 0);
+      expect(db.sql.prepare('SELECT breeze_id, check_number FROM giving_entries ORDER BY breeze_id').all().map(r => [r.breeze_id, r.check_number])).toEqual([['201', '1112'], ['202', '2222']]);
+      expect((await run())).toMatchObject({ unchanged: 2, updated: 0 });
+      const logCall = calls.find(u => u.pathname.endsWith('/account/list_log'));
+      expect(logCall.searchParams.get('start')).toBe('2026-02-01');
+    } finally { globalThis.fetch = originalFetch; }
+  });
 });
