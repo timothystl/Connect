@@ -35,13 +35,15 @@ function parsePayload(text) {
   const parsed = JSON.parse(text);
   return Array.isArray(parsed) ? { items: parsed, skipped: [] } : { items: parsed.items || [], skipped: parsed.skipped || [] };
 }
+// Breeze's giving list carries no check number (Connect's older sync read it from the account log),
+// and often no note, so a blank incoming value means "not provided", never "erase what is recorded".
 // True when Connect already holds exactly this payment, so applying it would change nothing.
 function sameGift(gift, before, fundIds, peopleIds) {
   if (!before.length || before.length !== gift.funds.length) return false;
   const personId = gift.personRef ? (peopleIds.get(gift.personRef) ?? null) : null;
   return gift.funds.every((f, i) => before[i].fund_id === (fundIds.get(f.ref) ?? -1) && before[i].amount === f.cents)
     && before.every((r) => r.contribution_date === gift.date && (r.person_id ?? null) === personId && (r.method || '') === gift.method
-      && (r.notes || '') === gift.note && (r.check_number || '') === gift.check && String(r.breeze_id) === gift.id)
+      && (!gift.note || (r.notes || '') === gift.note) && (!gift.check || (r.check_number || '') === gift.check) && String(r.breeze_id) === gift.id)
     && (gift.feeCents == null || (before[0].fee_cents || 0) === gift.feeCents);
 }
 function protectedGift(old) { return old.some(r => r.voided_at || r.refunded_cents > 0 || r.changes > 0 || r.deposit_id || r.deposit_links || r.external_txn_id || r.reconcile_status === 'reconciled'); }
@@ -142,7 +144,7 @@ export async function applyImport(db, id, actor, expectedCursor) {
       statements.push(db.prepare(`UPDATE funds SET breeze_id=? WHERE id=(SELECT MIN(id) FROM funds WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) AND COALESCE(breeze_id,'')='' HAVING COUNT(*)=1) AND NOT EXISTS(SELECT 1 FROM funds WHERE breeze_id=?)`).bind(f.ref, f.name, f.ref));
       statements.push(db.prepare(`INSERT INTO funds(name,breeze_id,active,sort_order) SELECT ?,?,1,99 WHERE NOT EXISTS(SELECT 1 FROM funds WHERE breeze_id=?)`).bind(f.name || `Breeze Fund ${f.ref}`, f.ref, f.ref));
       if (before[fundIndex]) {
-        statements.push(db.prepare(`UPDATE giving_entries SET person_id=${PERSON_FOR_REF}, fund_id=(SELECT id FROM funds WHERE breeze_id=? ORDER BY id LIMIT 1), amount=?,method=?,check_number=?,notes=?,breeze_id=?,contribution_date=?,fee_cents=? WHERE id=?`).bind(g.personRef, f.ref, f.cents, g.method, g.check, g.note, g.id, g.date, fee, before[fundIndex].id));
+        statements.push(db.prepare(`UPDATE giving_entries SET person_id=${PERSON_FOR_REF}, fund_id=(SELECT id FROM funds WHERE breeze_id=? ORDER BY id LIMIT 1), amount=?,method=?,check_number=COALESCE(NULLIF(?,''),check_number),notes=COALESCE(NULLIF(?,''),notes),breeze_id=?,contribution_date=?,fee_cents=? WHERE id=?`).bind(g.personRef, f.ref, f.cents, g.method, g.check, g.note, g.id, g.date, fee, before[fundIndex].id));
       } else statements.push(db.prepare(`INSERT INTO giving_entries(batch_id,person_id,fund_id,amount,method,check_number,notes,breeze_id,contribution_date,fee_cents)
         VALUES(COALESCE(?,(SELECT id FROM giving_batches WHERE description=? ORDER BY id LIMIT 1)),${PERSON_FOR_REF},(SELECT id FROM funds WHERE breeze_id=? ORDER BY id LIMIT 1),?,?,?,?,?,?,?)`).bind(batchId || null, batchDescription, g.personRef, f.ref, f.cents, g.method, g.check, g.note, g.id, g.date, fee));
     }
