@@ -1385,7 +1385,7 @@ if (seg === 'reports/giving-statement' && method === 'GET' && url.searchParams.g
      FROM people p
      JOIN giving_entries ge ON ge.person_id=p.id
      JOIN giving_batches gb ON ge.batch_id=gb.id
-     WHERE p.active=1 AND p.email != ''
+     WHERE p.email != ''
        AND substr(COALESCE(NULLIF(ge.contribution_date,''), gb.batch_date),1,4)=?
      GROUP BY p.id ORDER BY p.last_name, p.first_name`
   ).bind(String(year)).all()).results || [];
