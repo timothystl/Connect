@@ -69,7 +69,9 @@ people and permissions. The former immediate import endpoints return a relocatio
 `giving_import_jobs`, `giving_import_history`, `giving_import_people` and `giving_import_guards`
 implement preview, atomic resumable application, provenance and donor backfill. Missing payments are
 not automatically deleted; protected gifts retain local corrections and deposit links. A preview
-marks payments already held identically as unchanged (applying them writes nothing), never matches a
+marks payments already held identically as unchanged (applying them writes nothing), fills check
+numbers from Breeze's account log (the giving list has none), keeps recorded check numbers and
+notes when Breeze sends none, never matches a
 blank Breeze donor number to a person, and sets negative amounts (refunds, adjustments) aside for
 staff to record as refunds. Connect's old Breeze Giving Sync card points to Finance. Giver letters
 include everyone who gave in the year, including people since marked inactive, and the letters

@@ -33,7 +33,7 @@ const PERSON_FOR_REF = "(SELECT id FROM people WHERE breeze_id=? AND breeze_id!=
 // Older jobs stored a bare list of items; newer ones also keep the set-aside refunds.
 function parsePayload(text) {
   const parsed = JSON.parse(text);
-  return Array.isArray(parsed) ? { items: parsed, skipped: [] } : { items: parsed.items || [], skipped: parsed.skipped || [] };
+  return Array.isArray(parsed) ? { items: parsed, skipped: [], notices: [] } : { items: parsed.items || [], skipped: parsed.skipped || [], notices: parsed.notices || [] };
 }
 // Breeze's giving list carries no check number (Connect's older sync read it from the account log),
 // and often no note, so a blank incoming value means "not provided", never "erase what is recorded".
@@ -48,9 +48,40 @@ function sameGift(gift, before, fundIds, peopleIds) {
 }
 function protectedGift(old) { return old.some(r => r.voided_at || r.refunded_cents > 0 || r.changes > 0 || r.deposit_id || r.deposit_links || r.external_txn_id || r.reconcile_status === 'reconciled'); }
 
+// Breeze's giving list carries no check numbers; its account log does (Connect's older sync read
+// them there). Payment ids in the log (object_json) are the giving list's payment ids. Gifts are
+// often keyed in days after their date, so the log is read from the first day through 60 days
+// past the last (or today). Best effort: if the log cannot be read, check numbers are left blank
+// (recorded ones are kept) and the preview says so.
+const LOG_ACTIONS = ['contribution_added', 'bulk_import_contributions', 'contribution_updated'];
+async function checkNumbersFromLog(client, start, end, today = new Date().toISOString().slice(0, 10)) {
+  const later = new Date(Date.parse(`${end}T00:00:00Z`) + 60 * 86400000).toISOString().slice(0, 10);
+  const logEnd = later < today ? later : (today < start ? start : today);
+  const checks = new Map();
+  try {
+    const lists = await Promise.all(LOG_ACTIONS.map(async (action) => {
+      const res = await client.auditLog({ details: 1, limit: 10000, start, end: logEnd, action });
+      if (!res.ok) throw new Error('log');
+      const list = await res.json();
+      if (!Array.isArray(list) || list.length >= 10000) throw new Error('log');
+      return list;
+    }));
+    // Added and imported entries first, then updates, so a corrected check number wins.
+    for (const entry of lists.flat()) {
+      let d = entry?.details;
+      if (typeof d === 'string') { try { d = JSON.parse(d); } catch { d = null; } }
+      const id = String(entry?.object_json ?? '').trim();
+      const check = String(d?.check_number ?? '').trim().slice(0, 40);
+      if (/^\d+$/.test(id) && check) checks.set(id, check);
+    }
+    return { checks, ok: true };
+  } catch { return { checks, ok: false }; }
+}
+
 export async function prepareImport(db, env, actor, input) {
   let gifts;
   const skipped = [];
+  const notices = [];
   if (input.source === 'csv') gifts = giftsFromCsv(String(input.csv || ''), skipped);
   else if (input.source === 'breeze') {
     const start = day(input.start), end = day(input.end);
@@ -61,6 +92,9 @@ export async function prepareImport(db, env, actor, input) {
     if (!res.ok) throw new Error(`Breeze could not be read (${res.status}). No gifts changed.`);
     const raw = await res.json();
     if (!Array.isArray(raw) || raw.length >= 10000) throw new Error('Breeze returned an incomplete or capped response. Choose a smaller date range.');
+    const log = await checkNumbersFromLog(client, start, end);
+    if (!log.ok) notices.push('Breeze’s activity log could not be read, so check numbers were not filled in this time. Check numbers already recorded are kept; import again later to fill them.');
+    for (const r of raw) if (r && !String(r.check_number ?? '').trim() && log.checks.has(String(r.id))) r.check_number = log.checks.get(String(r.id));
     gifts = raw.filter((r) => { const neg = setAsideNegative(r); if (neg) skipped.push(neg); return !neg; }).map(normalizeGift);
     if (gifts.some(g => g.date < start || g.date > end) || new Set(gifts.map(g => g.id)).size !== gifts.length) throw new Error('Breeze returned inconsistent dates or repeated payments. No gifts changed.');
   } else throw new Error('Choose Breeze or CSV.');
@@ -74,7 +108,7 @@ export async function prepareImport(db, env, actor, input) {
     const isProtected = protectedGift(before);
     prepared.push({ gift, before, protected: isProtected, unchanged: !isProtected && sameGift(gift, before, fundIds, peopleIds) });
   }
-  const payload = JSON.stringify({ items: prepared, skipped });
+  const payload = JSON.stringify({ items: prepared, skipped, notices });
   if (new TextEncoder().encode(payload).length > 1500000) throw new Error('This preview is too large. Choose a smaller date range or file.');
   const id = crypto.randomUUID();
   await db.prepare('INSERT INTO giving_import_jobs(id,actor,source,payload) VALUES(?,?,?,?)').bind(id, actor, input.source, payload).run();
@@ -85,13 +119,13 @@ export async function readImport(db, id, includeGifts = true) {
   await ensureImportSchema(db);
   const job = await db.prepare('SELECT * FROM giving_import_jobs WHERE id=?').bind(id).first();
   if (!job) throw new Error('Import not found.');
-  const { items, skipped } = parsePayload(job.payload);
+  const { items, skipped, notices } = parsePayload(job.payload);
   const people = new Map((await rows(db, 'SELECT id,breeze_id FROM people WHERE breeze_id != ?', '')).map(p => [String(p.breeze_id), p.id]));
   return { id: job.id, source: job.source, cursor: job.cursor, total: items.length, complete: job.cursor === items.length, cents: items.reduce((s, i) => s + i.gift.cents, 0), protected: items.filter(i => i.protected).length,
     added: items.filter(i => !i.protected && !i.before.length).length,
     updated: items.filter(i => !i.protected && !i.unchanged && i.before.length).length,
     unchanged: items.filter(i => i.unchanged).length,
-    skipped,
+    skipped, notices,
     unmatched: [...new Set(items.filter(i => i.gift.personRef && !people.has(i.gift.personRef)).map(i => i.gift.personRef))],
     gifts: includeGifts ? items.map(i => ({ paymentId: i.gift.id, date: i.gift.date, cents: i.gift.cents, funds: i.gift.funds.map(f => `${f.name || f.ref}: ${(f.cents / 100).toFixed(2)}`).join('; '), action: i.protected ? 'Kept: local correction or deposit' : i.unchanged ? 'Already imported' : i.before.length ? 'Update imported gift' : 'Add gift' })) : [] };
 }
