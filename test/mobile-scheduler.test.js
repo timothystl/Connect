@@ -513,6 +513,8 @@ describe('handleMobileApi — scheduler/remind', () => {
     expect(body.to).toBe('elaine@example.org');
     expect(body.text).toContain('/rsvp?token=');
     expect(body.text).toContain('status=confirmed');
+    expect(body.html).toContain("Yes, I'll be there</a>");
+    expect(body.html).toContain('I need a change</a>');
   });
 
   function makeKv() {
@@ -703,5 +705,15 @@ describe('handleMobileApi — scheduler/send-assignments', () => {
     expect(elaineText).toContain('Lector');
     expect(elaineText).toMatch(/idx=0/);
     expect(elaineText).toMatch(/idx=1/);
+
+    // The HTML body carries real buttons for each role, not bare URLs.
+    const elaineHtml = JSON.parse(elaineCall.init.body).html;
+    expect(elaineHtml).toContain("Yes, I'll be there</a>");
+    expect(elaineHtml).toContain('I need a change</a>');
+    expect(elaineHtml).toContain('idx=1&amp;status=needs_changes');
+
+    // Stored assignments use the raw service code so RSVP replies land on the right slot.
+    const jamesCall = calls.find(c => JSON.parse(c.init.body).to === 'james@example.org');
+    expect(JSON.parse(jamesCall.init.body).html).toContain('Preacher');
   });
 });
