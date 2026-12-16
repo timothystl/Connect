@@ -19,7 +19,8 @@ const path = require('path');
   // directly rather than via the <script> regex, which no longer matches them at all (their
   // <script src="..."> tags carry an attribute, not a bare <script>).
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
-  scripts.push(mod.CHMS_APP_CORE_JS, mod.CHMS_APP_EXT_JS);
+  // The Scheduler embed is served separately too (/admin/scheduler-embed.js).
+  scripts.push(mod.CHMS_APP_CORE_JS, mod.CHMS_APP_EXT_JS, mod.CHMS_SCHEDULER_JS);
   if (!scripts.length) {
     console.error('::error::No <script> blocks found in CHMS_HTML — build output looks wrong.');
     process.exit(1);

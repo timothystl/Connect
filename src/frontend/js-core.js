@@ -4,7 +4,7 @@
 // version bump
 // automatically invalidates the long-lived browser cache on those files, with nowhere else that
 // needs updating in step.
-export const DEPLOY_VERSION = '0.1.0-alpha.32';
+export const DEPLOY_VERSION = '0.1.0-alpha.33';
 
 export const JS_CORE = String.raw`<script>
 // ── DEPLOY VERSION ───────────────────────────────────────────────────
@@ -652,12 +652,25 @@ function ensureSchedulerLoaded(cb) {
     .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
     .then(function(markup) {
       host.innerHTML = markup;
-      return new Promise(function(resolve, reject) {
-        var s = document.createElement('script');
-        s.src = '/admin/scheduler-embed.js?v=' + DEPLOY_VERSION;
-        s.onload = resolve;
-        s.onerror = function() { reject(new Error('Scheduler script failed to load')); };
-        document.body.appendChild(s);
+      // A cut-off download still fires onload (the syntax error is reported separately), and
+      // the file is cached immutably, so check for the marker the script sets on its last line
+      // and, if it's missing, fetch once more under a fresh URL that can't hit the bad copy.
+      function loadScript(src) {
+        return new Promise(function(resolve, reject) {
+          var s = document.createElement('script');
+          s.src = src;
+          s.onload = function() { resolve(window.__schedEmbedComplete === true); };
+          s.onerror = function() { reject(new Error('Scheduler script failed to load')); };
+          document.body.appendChild(s);
+        });
+      }
+      var src = '/admin/scheduler-embed.js?v=' + DEPLOY_VERSION;
+      return loadScript(src).then(function(ok) {
+        if (ok) return;
+        host.innerHTML = markup;
+        return loadScript(src + '&retry=' + Date.now()).then(function(ok2) {
+          if (!ok2) throw new Error('Scheduler script did not finish loading');
+        });
       });
     })
     .then(function() {
