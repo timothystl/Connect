@@ -322,7 +322,11 @@ const HTML_HEAD_LINKED = (HTML_HEAD.slice(0, _headStyleStart)
 // fetches these two routes the first time someone actually opens the tab.
 const _schedParts = getSchedulerInlineParts();
 export const CHMS_SCHEDULER_HTML = _schedParts.markup;
-export const CHMS_SCHEDULER_JS = _schedParts.js;
+// The trailing marker is how the loader in js-core.js tells a complete script from a cut-off
+// one: a truncated download (seen on a phone whose connection dropped mid-file) still fires
+// onload, but the marker line never runs. The file is served immutable, so without this check
+// the browser would keep re-using the broken copy until the next version bump.
+export const CHMS_SCHEDULER_JS = _schedParts.js + '\n;window.__schedEmbedComplete = true;\n';
 
 // ── ChMS ADMIN HTML ────────────────────────────────────────────────
 // The markup is identical for every role — role visibility is applied client-side from
