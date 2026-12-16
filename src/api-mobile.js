@@ -72,6 +72,52 @@ const SCHED_PER_ROLES = ['Elder', 'Acolyte', 'PowerPoint', 'Lector', 'Liturgist'
 const SCHED_SHARED_ROLES = ['Preacher', 'Childrens Message'];
 const SCHED_SVC_LABELS = { '8am': '8:00 AM', '10:45am': '10:45 AM' };
 
+// HTML body for the mobile Scheduler's assignment/reminder emails, so the RSVP links show as
+// real buttons instead of bare URLs. Styled to match the desktop Scheduler's buildHtmlEmail()
+// (scheduler-html.js); the plain-text body is still sent alongside as the fallback.
+function schedEscHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+export function buildSchedAssignmentHtml({ name, intro, items, rsvpBase, token }) {
+  const e = schedEscHtml;
+  const accents = ['#6B8F71', '#5C8FA8', '#D4922A', '#9AB89E', '#3D627C'];
+  const rows = items.map((it, i) => {
+    const base = `${rsvpBase}/rsvp?token=${encodeURIComponent(token)}&idx=${i}`;
+    return '<tr><td style="padding-bottom:14px;">'
+      + '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F4F8FA;border-radius:8px;">'
+      + `<tr><td style="width:4px;background:${accents[i % accents.length]};border-radius:8px 0 0 8px;">&nbsp;</td>`
+      + '<td style="padding:14px 16px;">'
+      + `<div style="font-weight:700;font-size:15px;color:#3D3530;">${e(it.heading)}</div>`
+      + `<div style="font-size:12px;color:#7A6E60;text-transform:uppercase;letter-spacing:0.06em;margin-top:3px;">${e(it.role)}</div>`
+      + '<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr>'
+      + `<td style="padding-right:8px;"><a href="${e(base + '&status=confirmed')}" style="display:inline-block;background:#6B8F71;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:10px 16px;border-radius:6px;">Yes, I'll be there</a></td>`
+      + `<td><a href="${e(base + '&status=needs_changes')}" style="display:inline-block;background:#ffffff;color:#B85C3A;text-decoration:none;font-weight:700;font-size:14px;padding:9px 15px;border-radius:6px;border:1.5px solid #D4726A;">I need a change</a></td>`
+      + '</tr></table>'
+      + '</td></tr></table>'
+      + '</td></tr>';
+  }).join('');
+  return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">'
+    + '<meta name="viewport" content="width=device-width, initial-scale=1.0"></head>'
+    + '<body style="margin:0;padding:0;background:#EDF5F8;font-family:Arial,Helvetica,sans-serif;color:#3D3530;">'
+    + '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#EDF5F8;">'
+    + '<tr><td align="center" style="padding:28px 14px;">'
+    + '<table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px;width:100%;background:#ffffff;border-radius:10px;overflow:hidden;">'
+    + '<tr><td style="background:#3D627C;padding:22px 28px;border-bottom:4px solid #D4922A;">'
+    + '<div style="font-family:Georgia,serif;font-weight:700;font-size:18px;color:#ffffff;">Timothy Lutheran Church</div>'
+    + '<div style="font-size:13px;color:#E3F0F5;margin-top:2px;">Worship Volunteer Schedule</div>'
+    + '</td></tr>'
+    + '<tr><td style="padding:26px 28px;">'
+    + `<p style="margin:0 0 6px;font-size:15px;">Hello ${e(name)},</p>`
+    + `<p style="margin:0 0 18px;font-size:15px;">${e(intro)}</p>`
+    + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:12px;">${rows}</table>`
+    + '<p style="font-size:14px;margin:0;">Thank you for serving!</p>'
+    + '<p style="font-size:12px;color:#a39a8d;margin:18px 0 0;padding-top:12px;border-top:1px solid #E8E0D0;">Timothy Lutheran Church</p>'
+    + '</td></tr></table>'
+    + '</td></tr></table>'
+    + '</body></html>';
+}
+
 // Parsed once per isolate. Same source the desktop Scheduler's own
 // /scheduler/lcms_calendar.json route serves — see connect-worker.js — so this can't
 // drift from what the desktop tab shows. Deliberately does NOT apply a per-date manual
@@ -439,11 +485,17 @@ export async function handleMobileApi(req, env, url, method, role) {
       + `  Yes, I'll be there: ${rsvpBase}/rsvp?token=${encodeURIComponent(token)}&idx=0&status=confirmed\n`
       + `  I need a change:  ${rsvpBase}/rsvp?token=${encodeURIComponent(token)}&idx=0&status=needs_changes\n\n`
       + `Thank you for serving!\n\nTimothy Lutheran Church`;
+    const html = buildSchedAssignmentHtml({
+      name: target.person.name,
+      intro: 'This is a reminder of your worship service assignment. Please confirm your availability:',
+      items: [{ heading: `${dateLabel} · ${svcLabel}`, role: roleName }],
+      rsvpBase, token,
+    });
 
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { 'Authorization': 'Bearer ' + resendKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: emailFrom, to: email, subject: `Reminder: ${roleName} — ${dateLabel}`, text }),
+      body: JSON.stringify({ from: emailFrom, to: email, subject: `Reminder: ${roleName} — ${dateLabel}`, text, html }),
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
@@ -598,10 +650,14 @@ export async function handleMobileApi(req, env, url, method, role) {
       if (!email) { skipped++; continue; }
 
       const token = Array.from(crypto.getRandomValues(new Uint8Array(20)), n => n.toString(16).padStart(2, '0')).join('');
-      const assignments = entry.items.map(it => ({ date: dateLabel, dateISO, svc: it.svcLabel, role: it.role }));
+      // svc is the raw code ('8am'/'10:45am'/'shared'), not the display label -- the RSVP
+      // handler writes scheduler_confirmations keyed on it, and a label like 'Both Services'
+      // would never match the schedule's slot, so the reply wouldn't show as confirmed.
+      const assignments = entry.items.map(it => ({ date: dateLabel, dateISO, svc: it.svc, role: it.role }));
       await schedKvPut(env, token, {
         token, name: entry.name, personId: entry.personId, email, notifyEmail: '', assignments, responses: {},
       });
+      await writeRsvpTokenToD1(env, entry.personId, token, entry.name);
 
       const lines = entry.items.map((it, i) =>
         `  • ${it.svcLabel} — ${it.role}\n`
@@ -611,11 +667,17 @@ export async function handleMobileApi(req, env, url, method, role) {
       const text = `Hello ${entry.name},\n\n`
         + `Here are your worship service assignments at Timothy Lutheran Church for ${dateLabel}:\n\n${lines}\n\n`
         + `Thank you for serving!\n\nTimothy Lutheran Church`;
+      const html = buildSchedAssignmentHtml({
+        name: entry.name,
+        intro: `Here are your worship service assignments for ${dateLabel}. Please let us know if you can serve:`,
+        items: entry.items.map(it => ({ heading: it.svcLabel, role: it.role })),
+        rsvpBase, token,
+      });
 
       const res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { 'Authorization': 'Bearer ' + resendKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from: emailFrom, to: email, subject: `Your assignment — ${dateLabel}`, text }),
+        body: JSON.stringify({ from: emailFrom, to: email, subject: `Your assignment — ${dateLabel}`, text, html }),
       });
       if (res.ok) sent++; else skipped++;
     }
