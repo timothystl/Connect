@@ -1,6 +1,7 @@
 // ── Import, Config, Register, Export, Breeze Sync API handlers ──────────────
 import { json } from './auth.js';
 import { makeBreezeClient } from './breeze.js';
+import { connectOwnsEnvelopeNumbers } from './giving-envelopes.js';
 import { parseFundSplits, givingEntryId, isGivingDup, getRolePermissions, resolveRolePermissions, ROLE_PERMISSION_ROLES, ROLE_PERMISSION_ITEM_KEYS, ROLE_PERMISSION_LEVELS, archiveEnvelope, scanForFeeFields, sanitizeLetterTemplateHtml, logoSizeWarning, csvCell, csvRow} from './api-utils.js';
 import { validateImageUpload } from './api-people.js';
 import { readImpactStatements, writeImpactStatements } from './giving-impact.js';
@@ -3423,6 +3424,9 @@ if (seg === 'import/breeze' && method === 'POST') { try {
   // when Breeze's envelope number differs from the stored one, set the new number and push
   // the old one into envelope_history so an old envelope still resolves to this person.
   let envelopesUpdated = 0;
+  // Once Connect has assigned a year's envelope numbers (Giving › Settings), Breeze's numbers
+  // are out of date and must not be written back over them.
+  if (envelopeUpdates.length && await connectOwnsEnvelopeNumbers(db)) envelopeUpdates.length = 0;
   if (envelopeUpdates.length) {
     const byId = new Map();
     for (const u of envelopeUpdates) byId.set(u.id, u.number); // last write per person wins

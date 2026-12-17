@@ -476,6 +476,21 @@ export const HTML_TABS_1 = String.raw`<!-- ═══ HOME / DASHBOARD TAB ══
       </div>
       <button class="btn-primary" onclick="saveSettings()">Save Church Info</button>
     </div>
+    <!-- Envelope numbers for next year (src/giving-envelopes.js) -->
+    <div class="import-card require-finance" style="margin-bottom:14px;">
+      <h3>Envelope numbers for next year</h3>
+      <p>Build next year&rsquo;s numbers for everyone who gave or already has an envelope, check and adjust them, download the list for the envelope printer, then apply them once last year&rsquo;s envelopes are all counted. Old numbers still find their giver when you enter gifts.</p>
+      <div style="display:flex;flex-wrap:wrap;gap:10px 16px;align-items:flex-end;margin-bottom:10px;">
+        <div class="field" style="margin:0;"><label>For year</label><input type="number" id="giv-env-year" min="2000" max="2100" style="width:90px;"></div>
+        <div class="field" style="margin:0;"><label>One number per</label><select id="giv-env-unit"><option value="household">Household (couples share)</option><option value="person">Person</option></select></div>
+        <div class="field" style="margin:0;"><label>Numbering</label><select id="giv-env-order"><option value="alpha">Alphabetical by last name</option><option value="keep">Keep current numbers; new givers at the end</option></select></div>
+        <div class="field" style="margin:0;"><label>Start at</label><input type="number" id="giv-env-start" min="1" max="99999" value="1" style="width:80px;"></div>
+        <div class="field" style="margin:0;"><label>Include anyone who gave since</label><input type="date" id="giv-env-since"></div>
+        <button class="btn-primary" onclick="givEnvBuild()">Build the list</button>
+      </div>
+      <div id="giv-env-status" class="import-status"></div>
+      <div id="giv-env-body"></div>
+    </div>
     <!-- Fund Categories Card — the mapping the Reports fund lens depends on -->
     <div class="import-card require-admin" style="margin-bottom:14px;max-width:760px;">
       <h3>Fund categories</h3>
