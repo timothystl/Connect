@@ -222,4 +222,47 @@ describe('Donor letters for Finance (giving-letters-v1, -send-v1, -mark-v1)', ()
     expect(stored).toEqual({});
     expect((await (await read(db, 'config')).json()).logo_url).toBe('');
   });
+
+  it('saves who signs and a scanned signature, and clears them', async () => {
+    const { db } = setup();
+    insertUser(db, { username: 'ada', email: 'ada@example.test', role: 'admin' });
+    const stored = {};
+    const PHOTOS = { async put(k, v) { stored[k] = v; }, async delete(k) { delete stored[k]; } };
+    const png = btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0));
+    expect((await settings(db, { signer_name: 'x'.repeat(121) }, 'ada@example.test')).status).toBe(400);
+    expect((await settings(db, { signature: { data_base64: btoa('not an image') } }, 'ada@example.test', { PHOTOS })).status).toBe(400);
+    await settings(db, { signer_name: 'Sample Pastor', signer_title: 'Pastor', signature: { data_base64: png } }, 'ada@example.test', { PHOTOS });
+    let cfg = await (await read(db, 'config')).json();
+    expect(cfg).toMatchObject({ signer_name: 'Sample Pastor', signer_title: 'Pastor' });
+    expect(cfg.signature_url).toMatch(/^https:\/\/connect\.timothystl\.org\/admin\/letter-signature\/[0-9a-f]{32}\.png$/);
+    const first = Object.keys(stored);
+    expect(first).toHaveLength(1);
+    // A settings save without the signer fields (an older form) leaves them alone.
+    await settings(db, { church_ein: '22-2222222' }, 'ada@example.test', { PHOTOS });
+    expect((await (await read(db, 'config')).json()).signer_name).toBe('Sample Pastor');
+    // A new signature replaces the old file under a new name.
+    await settings(db, { signature: { data_base64: png } }, 'ada@example.test', { PHOTOS });
+    expect(Object.keys(stored)).toHaveLength(1);
+    expect(Object.keys(stored)[0]).not.toBe(first[0]);
+    await settings(db, { signer_name: '', signer_title: '', remove_signature: true }, 'ada@example.test', { PHOTOS });
+    cfg = await (await read(db, 'config')).json();
+    expect(cfg).toMatchObject({ signer_name: '', signer_title: '', signature_url: '' });
+    expect(stored).toEqual({});
+  });
+
+  it('gives each statement the name and address for a window envelope', async () => {
+    const { db } = setup();
+    const raw = db._raw;
+    raw.prepare("UPDATE households SET address1='100 Sample St', city='Sampletown', state='MO', zip='63000' WHERE id=1").run();
+    raw.prepare("UPDATE people SET address1='', state='MO' WHERE id IN (1,2,3)").run();
+    let res = await (await read(db, 'statements', '&year=2026&keys=h1,p1,p3')).json();
+    expect(res.statements[0].mailing).toEqual({ name: 'Sample Household', lines: ['100 Sample St', 'Sampletown, MO 63000'] });
+    expect(res.statements[1].mailing).toEqual({ name: 'Ada Sample', lines: ['100 Sample St', 'Sampletown, MO 63000'] });
+    expect(res.statements[2].mailing).toEqual({ name: 'Cara Example', lines: [] });
+    raw.prepare("UPDATE people SET address1='5 Other Rd', address2='Apt 2', city='Elsewhere', state='IL', zip='60000' WHERE id=1").run();
+    raw.prepare("UPDATE households SET address1='' WHERE id=1").run();
+    res = await (await read(db, 'statements', '&year=2026&keys=p1,h1')).json();
+    expect(res.statements[0].mailing.lines).toEqual(['5 Other Rd', 'Apt 2', 'Elsewhere, IL 60000']);
+    expect(res.statements[1].mailing.lines).toEqual(['5 Other Rd', 'Apt 2', 'Elsewhere, IL 60000']);
+  });
 });
