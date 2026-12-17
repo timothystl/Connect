@@ -25,6 +25,7 @@ import {
   renderStaxGivingMockupReviewHtml, renderStaxGivingMockupFundsAdminHtml,
 } from './src/stax-giving-mockup.js';
 import { handleContractsServiceApi } from './src/api-contracts-service.js';
+import { SIGNATURE_FILE } from './src/api-giving-letters-contract.js';
 import { handleMemberPortalContracts, handleMemberSso } from './src/api-member-portal-contract.js';
 import { handleMemberSetup } from './src/api-people.js';
 import { LOGIN_HTML, PUBLIC_HTML, PUBLIC_APP_CSS, PUBLIC_APP_JS } from './src/html-templates.js';
@@ -734,6 +735,20 @@ async function _fetchRouted(req, env, url, path, method) {
       const ctMap = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
       return new Response(obj.body, {
         headers: { 'Content-Type': ctMap[row.value] || 'application/octet-stream', 'Cache-Control': 'public, max-age=3600' }
+      });
+    }
+    // ── Scanned letter signature — also unauthenticated, for the same reason as the logo, but
+    // only at the unguessable name saved with it (src/api-giving-letters-contract.js), so it
+    // cannot be fetched by anyone who has not been sent a letter.
+    if (path.startsWith('/admin/letter-signature/') && method === 'GET') {
+      const file = path.slice('/admin/letter-signature/'.length);
+      const row = await env.DB.prepare("SELECT value FROM chms_config WHERE key='letter_signature_file'").first();
+      if (!row?.value || row.value !== file || !SIGNATURE_FILE.test(file) || !env.PHOTOS) return new Response('Not found', { status: 404 });
+      const obj = await env.PHOTOS.get(`branding/letter-signature-${file}`);
+      if (!obj) return new Response('Not found', { status: 404 });
+      const ctMap = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
+      return new Response(obj.body, {
+        headers: { 'Content-Type': ctMap[file.split('.').pop()], 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff' }
       });
     }
     // ── R2 photo serve — requires auth ───────────────────────────────

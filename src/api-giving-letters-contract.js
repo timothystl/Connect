@@ -12,7 +12,8 @@
 //   GET  giving-letters-v1?op=nudges      the giving-nudge recipients
 //   POST giving-letters-send-v1           send up to 20 rendered letters; records each send
 //   POST giving-letters-mark-v1           record (or undo) printed or sent letters
-//   POST giving-letters-settings-v1       save the church's letter settings, templates and logo
+//   POST giving-letters-settings-v1       save the church's letter settings, templates, logo,
+//                                         signer and scanned signature
 //                                         (admin only, as Connect's own Settings)
 //
 // Reads need Giving view; sending and marking need Giving edit (or admin), as in Connect. Every
@@ -46,11 +47,13 @@ async function configValue(db, table, key) {
 // the church's public tax number, printed on every year-end statement, and without it the IRS
 // acknowledgement sentence drops out of the letter.
 export async function readLetterConfig(db) {
-  const [churchName, fromName, fromEmail, ein, logoExt, yearEnd, midyear, givingUrl] = await Promise.all([
+  const [churchName, fromName, fromEmail, ein, logoExt, yearEnd, midyear, givingUrl, signerName, signerTitle, signatureFile] = await Promise.all([
     configValue(db, 'chms_config', 'church_name'), configValue(db, 'chms_config', 'church_from_name'),
     configValue(db, 'chms_config', 'church_from_email'), configValue(db, 'chms_config', 'church_ein'),
     configValue(db, 'chms_config', 'letterhead_logo_ext'), configValue(db, 'giving_settings', 'giving_letter_template'),
     configValue(db, 'giving_settings', 'giving_midyear_letter_template'), configValue(db, 'giving_settings', 'online_giving_url'),
+    configValue(db, 'chms_config', 'letter_signer_name'), configValue(db, 'chms_config', 'letter_signer_title'),
+    configValue(db, 'chms_config', 'letter_signature_file'),
   ]);
   return {
     church_name: churchName || 'Timothy Lutheran Church',
@@ -59,12 +62,43 @@ export async function readLetterConfig(db) {
     church_ein: ein,
     logo_url: logoExt ? `${CONNECT_ORIGIN}/admin/letterhead-logo` : '',
     online_giving_url: givingUrl,
+    // The signature at the foot of each letter: who signs, their title, and a scanned signature.
+    signer_name: signerName,
+    signer_title: signerTitle,
+    signature_url: SIGNATURE_FILE.test(signatureFile) ? `${CONNECT_ORIGIN}/admin/letter-signature/${signatureFile}` : '',
     templates: {
       year_end: yearEnd || DEFAULT_YEAR_END_TEMPLATE,
       midyear: midyear || DEFAULT_MIDYEAR_TEMPLATE,
     },
     letter_types: Object.fromEntries(Object.entries(LETTER_TYPES).map(([k, v]) => [k, v.label])),
   };
+}
+
+// The name and address that print in a window envelope. A person's own address, else their
+// household's; a household's address, else the first active member's (head first). No lines when
+// nothing is on file, so the print sheet can say who still needs an address.
+function addressLines(row) {
+  if (!row || !String(row.address1 || '').trim()) return [];
+  const cityLine = [String(row.city || '').trim(), [String(row.state || '').trim(), String(row.zip || '').trim()].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  return [row.address1, row.address2, cityLine].map((v) => String(v || '').trim()).filter(Boolean);
+}
+const ADDRESS_COLS = 'address1, address2, city, state, zip';
+async function mailingFor(db, kind, row) {
+  if (kind === 'person') {
+    let lines = addressLines(row);
+    if (!lines.length && row.household_id) {
+      lines = addressLines(await db.prepare(`SELECT ${ADDRESS_COLS} FROM households WHERE id=?`).bind(row.household_id).first());
+    }
+    return { name: `${row.first_name || ''} ${row.last_name || ''}`.trim(), lines };
+  }
+  let lines = addressLines(row);
+  if (!lines.length) {
+    lines = addressLines(await db.prepare(
+      `SELECT ${ADDRESS_COLS} FROM people WHERE household_id=? AND active=1 AND TRIM(address1) != ''
+        ORDER BY CASE WHEN family_role='head' THEN 0 ELSE 1 END, id LIMIT 1`
+    ).bind(row.id).first());
+  }
+  return { name: String(row.name || '').trim(), lines };
 }
 
 // Gifts for one recipient key ('p<person>' or 'h<household>'), as Connect's statement shows them.
@@ -76,8 +110,10 @@ export async function readStatement(db, key, year, through = '') {
   const effDate = `COALESCE(NULLIF(ge.contribution_date,''), gb.batch_date)`;
   const until = isDay(through) && through.slice(0, 4) === String(year) ? through : `${year}-12-31`;
   if (m[1] === 'p') {
-    const person = await db.prepare('SELECT id, first_name, last_name, email FROM people WHERE id=?').bind(id).first();
-    if (!person) return null;
+    const row = await db.prepare(`SELECT id, first_name, last_name, email, household_id, ${ADDRESS_COLS} FROM people WHERE id=?`).bind(id).first();
+    if (!row) return null;
+    const person = { id: row.id, first_name: row.first_name, last_name: row.last_name, email: row.email };
+    const mailing = await mailingFor(db, 'person', row);
     const entries = (await db.prepare(
       `SELECT ge.amount, ge.method, f.name as fund_name, ${effDate} as gift_date
        FROM giving_entries ge JOIN funds f ON ge.fund_id=f.id JOIN giving_batches gb ON ge.batch_id=gb.id
@@ -85,10 +121,12 @@ export async function readStatement(db, key, year, through = '') {
          AND ${effDate} >= ? AND ${effDate} <= ?
        ORDER BY gift_date, ge.id`
     ).bind(id, `${year}-01-01`, until).all()).results || [];
-    return { key, kind: 'person', id, mode: 'person', year, through: until, person, entries, total_cents: entries.reduce((s, e) => s + (e.amount || 0), 0) };
+    return { key, kind: 'person', id, mode: 'person', year, through: until, person, mailing, entries, total_cents: entries.reduce((s, e) => s + (e.amount || 0), 0) };
   }
-  const household = await db.prepare('SELECT id, name FROM households WHERE id=?').bind(id).first();
-  if (!household) return null;
+  const hrow = await db.prepare(`SELECT id, name, ${ADDRESS_COLS} FROM households WHERE id=?`).bind(id).first();
+  if (!hrow) return null;
+  const household = { id: hrow.id, name: hrow.name };
+  const mailing = await mailingFor(db, 'household', hrow);
   const entries = (await db.prepare(
     `SELECT ge.amount, ge.method, f.name as fund_name, ${effDate} as gift_date, p.first_name, p.last_name
      FROM giving_entries ge JOIN funds f ON ge.fund_id=f.id JOIN giving_batches gb ON ge.batch_id=gb.id
@@ -97,7 +135,7 @@ export async function readStatement(db, key, year, through = '') {
        AND ${effDate} >= ? AND ${effDate} <= ?
      ORDER BY gift_date, ge.id`
   ).bind(id, `${year}-01-01`, until).all()).results || [];
-  return { key, kind: 'household', id, mode: 'household', year, through: until, household, entries, total_cents: entries.reduce((s, e) => s + (e.amount || 0), 0) };
+  return { key, kind: 'household', id, mode: 'household', year, through: until, household, mailing, entries, total_cents: entries.reduce((s, e) => s + (e.amount || 0), 0) };
 }
 
 // Runs one of Connect's own giving handlers with only the listed query parameters.
@@ -180,6 +218,13 @@ const SETTING_KEYS = { church_name: 200, church_from_name: 200, church_from_emai
 const TEMPLATE_KEYS = { template_year_end: 'giving_letter_template', template_midyear: 'giving_midyear_letter_template' };
 const TEMPLATE_MAX_CHARS = 1_000_000;
 const LOGO_MAX_BYTES = 2 * 1024 * 1024;
+// Who signs. Unlike the fields above, a blank here clears it (the form always sends both), so a
+// letter can go back to ending with the church's name alone.
+const SIGNER_KEYS = { signer_name: ['letter_signer_name', 120], signer_title: ['letter_signer_title', 120] };
+// The scanned signature is stored under an unguessable name: it is fetchable without sign-in (an
+// emailed letter has no session), but nobody can find it without having been sent a letter.
+export const SIGNATURE_FILE = /^[0-9a-f]{32}\.(png|jpg|gif|webp)$/;
+const SIGNATURE_MAX_BYTES = 1024 * 1024;
 
 export async function saveLetterSettings(env, db, body) {
   const b = body && typeof body === 'object' ? body : {};
@@ -197,6 +242,12 @@ export async function saveLetterSettings(env, db, body) {
   if (url) {
     if (!/^https:\/\/[^\s"'<>]+$/.test(url) || url.length > 500) return { error: 'The online giving link must be an https:// address.' };
     stmts.push(setGiving('online_giving_url', url));
+  }
+  for (const [field, [key, max]] of Object.entries(SIGNER_KEYS)) {
+    if (!Object.prototype.hasOwnProperty.call(b, field)) continue;
+    const value = String(b[field] ?? '').trim();
+    if (value.length > max) return { error: `That ${field.replace(/_/g, ' ')} is too long.` };
+    stmts.push(value ? setConfig(key, value) : db.prepare('DELETE FROM chms_config WHERE key=?').bind(key));
   }
   for (const [field, key] of Object.entries(TEMPLATE_KEYS)) {
     const value = String(b[field] ?? '');
@@ -225,7 +276,28 @@ export async function saveLetterSettings(env, db, body) {
     if (prev?.value && env.PHOTOS) { try { await env.PHOTOS.delete(`branding/letterhead-logo.${prev.value}`); } catch { /* row removed below */ } }
     stmts.push(db.prepare("DELETE FROM chms_config WHERE key='letterhead_logo_ext'"));
   }
+  let signature = null;
+  if (b.signature?.data_base64) {
+    if (!env.PHOTOS) return { error: 'Photo storage is not configured in Connect.' };
+    let bytes;
+    try { bytes = Uint8Array.from(atob(String(b.signature.data_base64)), (c) => c.charCodeAt(0)); } catch { return { error: 'The signature could not be read.' }; }
+    if (bytes.byteLength > SIGNATURE_MAX_BYTES) return { error: 'The signature image is larger than 1 MB. Use a smaller image.' };
+    const v = await validateImageUpload(new Blob([bytes]));
+    if (!v.ok) return { error: v.error.replace('File', 'The signature') };
+    signature = v;
+  }
+  const prevSig = (b.remove_signature || signature) ? await db.prepare("SELECT value FROM chms_config WHERE key='letter_signature_file'").first() : null;
+  if (signature) {
+    const file = `${[...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join('')}.${signature.ext}`;
+    await env.PHOTOS.put(`branding/letter-signature-${file}`, signature.buf, { httpMetadata: { contentType: signature.ct } });
+    stmts.push(setConfig('letter_signature_file', file));
+  } else if (b.remove_signature) {
+    stmts.push(db.prepare("DELETE FROM chms_config WHERE key='letter_signature_file'"));
+  }
   if (stmts.length) await db.batch(stmts);
+  if ((signature || b.remove_signature) && SIGNATURE_FILE.test(prevSig?.value || '') && env.PHOTOS) {
+    try { await env.PHOTOS.delete(`branding/letter-signature-${prevSig.value}`); } catch { /* the new one is already saved */ }
+  }
   return { ok: true, saved: stmts.length, warning };
 }
 
