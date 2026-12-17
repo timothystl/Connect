@@ -66,7 +66,7 @@ function givSetView(view) {
     }
   }
   if (view === 'comms') givCommsSetPane(pane || _givCommsPane);
-  if (view === 'settings') { loadGivingSettings(); givLoadFundCategories(); }
+  if (view === 'settings') { loadGivingSettings(); givLoadFundCategories(); givEnvInit(); }
 }
 
 // ── Offerings panes ────────────────────────────────────────────────────
@@ -2568,6 +2568,138 @@ function givSaveFundCategories() {
       givLoadFundCategories();
     })
     .catch(function() { if (status) { status.className = 'import-status error'; status.textContent = 'Could not save.'; } });
+}
+
+// ── NEXT YEAR'S ENVELOPE NUMBERS (Giving › Settings) ─────────────────────
+// Build a proposed list on the server (src/giving-envelopes.js), let staff change any number,
+// download it for the envelope printer, then apply it. Nothing changes until Apply.
+var _givEnv = null;
+function givEnvInit() {
+  var y = document.getElementById('giv-env-year');
+  if (!y || y.value) return;
+  var now = new Date();
+  y.value = now.getFullYear() + 1;
+  var since = document.getElementById('giv-env-since');
+  if (since && !since.value) since.value = now.getFullYear() + '-01-01';
+}
+function givEnvBuild() {
+  var status = document.getElementById('giv-env-status');
+  var body = document.getElementById('giv-env-body');
+  var qs = 'year=' + encodeURIComponent(document.getElementById('giv-env-year').value)
+    + '&unit=' + document.getElementById('giv-env-unit').value
+    + '&order=' + document.getElementById('giv-env-order').value
+    + '&start=' + encodeURIComponent(document.getElementById('giv-env-start').value)
+    + '&since=' + encodeURIComponent(document.getElementById('giv-env-since').value);
+  status.className = 'import-status'; status.textContent = 'Building the list…';
+  body.innerHTML = '';
+  api('/admin/api/giving/envelopes/plan?' + qs).then(function(d) {
+    _givEnv = d;
+    status.textContent = '';
+    givEnvRender();
+  }).catch(function(e) { status.className = 'import-status err'; status.textContent = 'Could not build the list: ' + e.message; });
+}
+function givEnvRender() {
+  var d = _givEnv, body = document.getElementById('giv-env-body');
+  if (!d) { body.innerHTML = ''; return; }
+  var s = d.summary || {};
+  var html = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;">'
+    + givLettersStatChip(s.units, d.unit === 'person' ? 'people' : 'envelopes')
+    + givLettersStatChip(s.keeping, 'keep their number')
+    + givLettersStatChip(s.changing, 'change number')
+    + givLettersStatChip(s.added, 'new')
+    + '</div>';
+  if (d.last_applied) {
+    html += '<p style="font-size:.82rem;color:var(--warm-gray);">Last applied: numbers for ' + esc(String(d.last_applied.year)) + ' on '
+      + esc(fmtDate(String(d.last_applied.applied_at || '').slice(0, 10))) + (d.last_applied.by ? ' by ' + esc(d.last_applied.by) : '') + '.</p>';
+  }
+  if (d.duplicates && d.duplicates.length) {
+    html += '<div class="import-status err" style="display:block;margin-bottom:8px;">Today, these numbers are shared by more than one household or person, so none of them keeps it: '
+      + d.duplicates.map(function(x) { return '#' + esc(x.number) + ' (' + x.names.map(esc).join(', ') + ')'; }).join('; ') + '.</div>';
+  }
+  if (s.reused) {
+    html += '<div class="import-status" style="display:block;margin-bottom:8px;">' + s.reused + ' of these numbers belong to someone else today. Enter every envelope from this year before you apply, so a late envelope is not credited to the wrong giver.</div>';
+  }
+  if (d.holders_outside_plan) {
+    html += '<p style="font-size:.82rem;color:var(--warm-gray);">' + d.holders_outside_plan + (d.holders_outside_plan === 1 ? ' person who is' : ' people who are') + ' inactive or without a recent gift still ' + (d.holders_outside_plan === 1 ? 'holds' : 'hold') + ' a number and ' + (d.holders_outside_plan === 1 ? 'is' : 'are') + ' not on this list.</p>';
+  }
+  var th = 'padding:6px 8px;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--warm-meta);border-bottom:1.5px solid var(--color-navy);text-align:left;';
+  var rows = d.units.map(function(u, i) {
+    var members = u.kind === 'household' && u.members.length ? '<div style="font-size:.75rem;color:var(--warm-gray);">' + u.members.map(function(m) { return esc(m.name); }).join(', ') + '</div>' : '';
+    var addr = u.mailing && u.mailing.lines && u.mailing.lines.length ? esc(u.mailing.lines.join(', ')) : '<span style="color:var(--danger,#9A2A1F);">No address</span>';
+    return '<tr>'
+      + '<td style="padding:5px 8px;"><input type="text" maxlength="20" value="' + esc(u.proposed) + '" data-env-row="' + i + '" onchange="givEnvEdit(this)" style="width:70px;font-size:.85rem;padding:3px 6px;"></td>'
+      + '<td style="padding:5px 8px;">' + esc(u.name) + members + '</td>'
+      + '<td style="padding:5px 8px;">' + (u.current ? esc(u.current) + (u.current_mixed ? ' <span title="Members hold different numbers">*</span>' : '') : '&mdash;') + (u.reused ? ' <span style="font-size:.72rem;color:var(--warm-gray);">(number changes hands)</span>' : '') + '</td>'
+      + '<td style="padding:5px 8px;text-align:right;">' + fmtMoney(u.gave_cents || 0) + '</td>'
+      + '<td style="padding:5px 8px;font-size:.8rem;">' + addr + '</td></tr>';
+  }).join('');
+  html += '<div style="max-height:480px;overflow:auto;border:1px solid var(--border);border-radius:8px;"><table style="width:100%;border-collapse:collapse;font-size:.85rem;">'
+    + '<thead><tr><th style="' + th + '">' + esc(String(d.year)) + ' #</th><th style="' + th + '">' + (d.unit === 'person' ? 'Person' : 'Household') + '</th><th style="' + th + '">Current #</th><th style="' + th + 'text-align:right;">Given since ' + esc(fmtDate(d.since)) + '</th><th style="' + th + '">Mailing address</th></tr></thead>'
+    + '<tbody>' + (rows || '<tr><td colspan="5" style="padding:10px;color:var(--warm-gray);">Nobody qualifies.</td></tr>') + '</tbody></table></div>'
+    + '<div id="giv-env-dupe" class="import-status err" style="margin-top:6px;"></div>'
+    + '<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px;">'
+    + '<button class="btn-secondary" onclick="givEnvCsv()">Download for the envelope printer (CSV)</button>'
+    + '<label style="display:flex;align-items:center;gap:6px;font-size:.85rem;"><input type="checkbox" id="giv-env-clear"> Clear numbers from people not on this list</label>'
+    + '<button class="btn-primary" onclick="givEnvApply()">Apply these numbers</button>'
+    + '<span id="giv-env-apply-status" class="import-status"></span></div>';
+  body.innerHTML = html;
+  givEnvCheckDupes();
+}
+function givEnvEdit(el) {
+  var i = parseInt(el.getAttribute('data-env-row'), 10);
+  if (_givEnv && _givEnv.units[i]) _givEnv.units[i].proposed = el.value.trim();
+  givEnvCheckDupes();
+}
+function givEnvCheckDupes() {
+  var seen = {}, dupes = [], blank = 0;
+  (_givEnv ? _givEnv.units : []).forEach(function(u) {
+    if (!u.proposed) { blank++; return; }
+    if (seen[u.proposed]) { if (dupes.indexOf(u.proposed) < 0) dupes.push(u.proposed); } else seen[u.proposed] = 1;
+  });
+  var el = document.getElementById('giv-env-dupe');
+  if (!el) return true;
+  var msg = [];
+  if (dupes.length) msg.push('Used twice: #' + dupes.map(esc).join(', #') + '.');
+  if (blank) msg.push(blank + ' row' + (blank === 1 ? ' has' : 's have') + ' no number.');
+  el.innerHTML = msg.join(' ');
+  return !msg.length;
+}
+function givEnvCsv() {
+  if (!_givEnv) return;
+  var lines = [csvRow(['Envelope number', 'Name', 'Address line 1', 'Address line 2', 'Address line 3', 'People', 'Previous number'])];
+  _givEnv.units.slice().sort(function(a, b) {
+    var x = parseInt(a.proposed, 10), y = parseInt(b.proposed, 10);
+    return (isNaN(x) || isNaN(y)) ? String(a.proposed).localeCompare(String(b.proposed)) : x - y;
+  }).forEach(function(u) {
+    var l = (u.mailing && u.mailing.lines) || [];
+    lines.push(csvRow([u.proposed, (u.mailing && u.mailing.name) || u.name, l[0] || '', l[1] || '', l[2] || '', u.members.map(function(m) { return m.name; }).join('; '), u.current]));
+  });
+  var blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'envelope-numbers-' + _givEnv.year + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
+}
+function givEnvApply() {
+  if (!_givEnv || !givEnvCheckDupes()) return;
+  var clear = document.getElementById('giv-env-clear').checked;
+  var n = _givEnv.units.length;
+  if (!confirm('Give ' + n + ' ' + (_givEnv.unit === 'person' ? 'people' : 'households and people') + ' their ' + _givEnv.year + ' envelope numbers now?'
+    + (clear ? '\n\nPeople not on this list will have their numbers cleared.' : '')
+    + '\n\nEvery old number is kept on file, so an old envelope still finds its giver. From now on, Breeze will no longer change envelope numbers in Connect.')) return;
+  var status = document.getElementById('giv-env-apply-status');
+  status.className = 'import-status'; status.textContent = 'Applying…';
+  api('/admin/api/giving/envelopes/apply', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      year: _givEnv.year, clear_unlisted: clear,
+      assignments: _givEnv.units.map(function(u) { return { number: u.proposed, person_ids: u.members.map(function(m) { return m.id; }) }; })
+    })
+  }).then(function(r) {
+    status.className = 'import-status ok';
+    status.textContent = 'Done: ' + r.changed + ' people got a new number' + (r.cleared ? ', ' + r.cleared + ' cleared' : '') + '.';
+  }).catch(function(e) { status.className = 'import-status err'; status.textContent = e.message; });
 }
 
 `;

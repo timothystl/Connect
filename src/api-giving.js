@@ -4,6 +4,7 @@ import { readRegularBands, DEFAULT_REGULAR_BANDS, readNudgeGroupOverrides, isoWe
 import { ensureGivingYearRollups } from './giving-rollups.js';
 import { readOfferingsSummary } from './giving-deposits.js';
 import { applyGiftReduction } from './giving-gift-corrections.js';
+import { buildEnvelopePlan, applyEnvelopePlan, parsePlanOptions } from './giving-envelopes.js';
 import { linkOnlineGift, ignoreOnlineGift, cancelRecurringSchedule, updateRecurringSchedule } from './giving-online.js';
 import { staxRequest, staxMockupConfigured, loadEstimatedFeeRate, saveFeePercent, feeRateToPercent } from './stax-giving-mockup.js';
 
@@ -348,6 +349,21 @@ if (seg === 'giving/quick-entry' && method === 'POST') {
   const result = await recordQuickGivingEntry(db, b);
   if (result.error) return json({ error: result.error }, 400);
   return json({ ok: true, id: result.id, batch_id: result.batch_id });
+}
+
+// ── Next year's envelope numbers (src/giving-envelopes.js) ───────────────────
+// The plan lists every giver by name with what they gave, so it needs Finance-level Giving access
+// to read as well as to apply.
+if (seg === 'giving/envelopes/plan' && method === 'GET') {
+  if (!isFinance) return json({ error: 'Access denied' }, 403);
+  const opts = parsePlanOptions((k) => url.searchParams.get(k) || '');
+  return json(await buildEnvelopePlan(db, opts));
+}
+if (seg === 'giving/envelopes/apply' && method === 'POST') {
+  let b = {}; try { b = await req.json(); } catch { return json({ error: 'Invalid JSON' }, 400); }
+  const auth = await getAuthInfo(req, env).catch(() => null);
+  const result = await applyEnvelopePlan(db, b, auth?.username || '');
+  return result.error ? json({ error: result.error }, 400) : json(result);
 }
 
 // ── Letters & Statements workspace (GIV-R2) ──────────────────────────────────
