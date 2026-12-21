@@ -35,13 +35,14 @@ import { DEPLOY_VERSION } from './src/frontend/js-core.js';
 import { PRIVACY_HTML, TERMS_HTML } from './src/legal-pages.js';
 import { COORDINATOR_GUIDE_HTML } from './src/coordinator-guide.js';
 import { sendBirthdayEmails, sendAnniversaryEmails, sendBirthdayTexts, sendAnniversaryTexts, centralDayOfWeek } from './src/api-emails.js';
+import { ANNUAL_REPORT_HTML } from './src/annual-report-page.js';
 import { sendWebPush } from './src/push-sender.js';
 import { notifyAdminPush } from './src/api-scheduler.js';
 
 // Key prefixes the /admin/r2photo/ proxy is allowed to serve. The R2 bucket is shared with
 // non-photo objects (branding assets, and per the backup runbook, full D1 SQL dumps under
 // backups/), so the proxy must never take an arbitrary caller-supplied key.
-const R2_PHOTO_PREFIXES = ['people/', 'households/', 'branding/', 'register-scans/'];
+const R2_PHOTO_PREFIXES = ['people/', 'households/', 'branding/', 'register-scans/', 'annual-report/'];
 
 // ── Mobile Admin auto-detect ────────────────────────────────────────────────
 // A phone opening connect.timothystl.org (root or /chms) gets served the mobile
@@ -350,6 +351,11 @@ async function _fetchRouted(req, env, url, path, method) {
     // ~115KB of base64 into every page's HTML.
     if (path === '/header-logo.png' && method === 'GET') {
       const fRes = await fetch('https://raw.githubusercontent.com/timothystl/connect/main/header-logo.png', { cf: { cacheEverything: true, cacheTtl: 86400 } });
+      return new Response(fRes.ok ? fRes.body : '', { status: fRes.ok ? 200 : 404, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' } });
+    }
+    // Full-color church seal, printed on the annual report cover.
+    if (path === '/tlc-logo.png' && method === 'GET') {
+      const fRes = await fetch('https://raw.githubusercontent.com/timothystl/connect/main/tlc-logo.png', { cf: { cacheEverything: true, cacheTtl: 86400 } });
       return new Response(fRes.ok ? fRes.body : '', { status: fRes.ok ? 200 : 404, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' } });
     }
     // ── Versioned-asset cache policy ────────────────────────────────────────────────
@@ -712,6 +718,11 @@ async function _fetchRouted(req, env, url, path, method) {
       return new Response(CHMS_SCHEDULER_JS, {
         headers: { 'Content-Type': 'application/javascript', 'Cache-Control': assetCacheControl() }
       });
+    }
+    if (path === '/admin/annual-report' && method === 'GET') {
+      // The page itself holds no data; /admin/api/annual-reports enforces who may read and edit.
+      if (!await isAuthed(req, env)) return html(LOGIN_HTML);
+      return html(ANNUAL_REPORT_HTML, 200, { 'Cache-Control': 'no-store, no-cache, must-revalidate' });
     }
     if (path === '/admin/backlog' && method === 'GET') {
       // Admin-only, matching the GET/POST /admin/api/board endpoints this page talks to.

@@ -2453,6 +2453,30 @@ async function _doInitDb(db) {
      )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_giving_test_gifts_txn ON giving_test_gifts(external_txn_id)`,
     "ALTER TABLE giving_stax_recurring_schedules ADD COLUMN test INTEGER NOT NULL DEFAULT 0",
+    // (see migrations/0069_annual_reports.sql): the annual report builder, one row per section.
+    `CREATE TABLE IF NOT EXISTS annual_reports (
+       year       INTEGER PRIMARY KEY,
+       created_by TEXT NOT NULL DEFAULT '',
+       created_at TEXT NOT NULL DEFAULT (datetime('now'))
+     )`,
+    `CREATE TABLE IF NOT EXISTS annual_report_sections (
+       id          INTEGER PRIMARY KEY AUTOINCREMENT,
+       year        INTEGER NOT NULL,
+       sort_order  INTEGER NOT NULL DEFAULT 0,
+       key         TEXT    NOT NULL DEFAULT '',
+       needs       TEXT    NOT NULL DEFAULT '',
+       group_label TEXT    NOT NULL DEFAULT '',
+       title       TEXT    NOT NULL DEFAULT '',
+       hint        TEXT    NOT NULL DEFAULT '',
+       body        TEXT    NOT NULL DEFAULT '',
+       table_json  TEXT    NOT NULL DEFAULT '',
+       photos_json TEXT    NOT NULL DEFAULT '[]',
+       hidden      INTEGER NOT NULL DEFAULT 0,
+       rev         INTEGER NOT NULL DEFAULT 1,
+       updated_by  TEXT    NOT NULL DEFAULT '',
+       updated_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+     )`,
+    `CREATE INDEX IF NOT EXISTS idx_annual_report_sections_year ON annual_report_sections(year, sort_order)`,
   ];
   // Every statement here is either an idempotent CREATE ... IF NOT EXISTS, or an ALTER TABLE
   // ADD COLUMN — SQLite has no "ADD COLUMN IF NOT EXISTS", so a re-run always throws "duplicate

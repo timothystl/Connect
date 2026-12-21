@@ -61,6 +61,15 @@ separate per consumer and explicitly carry `authorizationGranted: false`; correl
 access. The schema and examples do not create a lookup, matching flow, account link, shared login,
 database mapping, or production identity traffic.
 
+## Annual report
+
+Connect owns the annual report (`annual_reports`, `annual_report_sections`; photos in R2 under
+`annual-report/<year>/`). Membership, register, giving and attendance figures are copied in from
+Connect when a report is started or refreshed, and can be typed over. Assets, income and expenses are
+typed in from Finance's reports; there is no feed. Saved tables are a snapshot: last year's report supplies
+this year's comparison column for counts Connect only knows as of today. Readers need Reports; writers
+also need Directory edit. Giving and finance tables are withheld from roles without those permissions.
+
 ## Giving import interface
 
 Official Breeze and CSV imports run from Finance's Data & Imports → Giving imports, using the

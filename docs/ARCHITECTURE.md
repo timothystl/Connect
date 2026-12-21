@@ -81,6 +81,7 @@ as settled; a deployed commit does not establish data cutover, enabled writers, 
 | `src/mobile-admin-html.js` | The separate mobile-optimized admin page. |
 | `src/scheduler-html.js` / `src/scheduler-inline.js` | The Scheduler app's full page and its inline-embed variant. |
 | `src/html-templates.js` | Login and public-signup page templates. |
+| `src/annual-report-page.js` / `src/api-annual-report.js` | The annual report builder (Reports › Annual Report, `/admin/annual-report`): its page, and its storage, template and figures from Connect. |
 | `src/legal-pages.js` | Public Privacy Policy / Terms of Service pages. |
 
 **Integrations:**
