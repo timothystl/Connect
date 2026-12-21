@@ -573,6 +573,10 @@ export const HTML_TABS_1 = String.raw`<!-- ═══ HOME / DASHBOARD TAB ══
         <button class="btn-primary" style="font-size:.8rem;padding:5px 12px;" onclick="runAttendanceRpt()">Run Report</button>
       </div>
     </div>
+    <a class="report-tile no-member" data-tile-id="annual-report" href="/admin/annual-report" style="text-decoration:none;color:inherit;">
+      <div class="tile-title">Annual Report</div>
+      <div class="tile-desc">Write, illustrate and print the yearly report to the congregation</div>
+    </a>
   </div>
   <div class="modal-overlay" id="rpt-cust-modal" onclick="if(event.target===this)closeModal('rpt-cust-modal')">
     <div class="modal" style="max-width:480px;">

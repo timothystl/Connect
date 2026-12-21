@@ -8,13 +8,14 @@ export const JS_REPORTS = String.raw`// ── REPORTS ────────�
 // (stored.order.filter(id => !!RPT_TILE_LABELS[id])) already drops any of those 8 ids that
 // might still be sitting in a returning user's localStorage, so no migration code is needed.
 var RPT_TILE_DEFAULTS = [
-  'membership','contact-completeness','people-insights','attendance-summary'
+  'membership','contact-completeness','people-insights','attendance-summary','annual-report'
 ];
 var RPT_TILE_LABELS = {
   'membership':            'Membership Summary',
   'contact-completeness':  'Contact Completeness',
   'people-insights':       'People Insights',
-  'attendance-summary':    'Attendance Summary'
+  'attendance-summary':    'Attendance Summary',
+  'annual-report':         'Annual Report'
 };
 var _rptPrefs = null;
 function rptGetPrefs() {

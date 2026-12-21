@@ -1,10 +1,11 @@
 // ── ChMS (People & Giving) API handler ────────────────────────────────────────
-import { json } from './auth.js';
+import { json, getAuthInfo } from './auth.js';
 import { financeStorageDb } from './finance-storage.js';
 import { isoWeekKey, handleUtilsApi, getRolePermissions, permissionsForRole, isAnonSafeGivingSeg } from './api-utils.js';
 import { handleHouseholdsApi } from './api-households.js';
 import { handleImportApi } from './api-import.js';
 import { handleReportsApi } from './api-reports.js';
+import { handleAnnualReportApi } from './api-annual-report.js';
 import { handlePeopleApi, handleSendMemberInvite } from './api-people.js';
 import { handleGivingApi } from './api-giving.js';
 import { handleTuitionAidApi } from './api-tuition-aid.js';
@@ -420,6 +421,21 @@ export async function handleChmsApi(req, env, url, method, seg, role = 'admin', 
   if (method !== 'GET' && !canEditItem('directory') &&
       (seg.startsWith('people') || seg.startsWith('households') || seg.startsWith('organizations'))) {
     return json({ error: 'Access denied: editing the directory requires explicit permission' }, 403);
+  }
+
+  // ── Annual report builder → api-annual-report.js ─────────────────
+  // Not in ACCESS_GATE because its writes don't map to the read-only 'reports' item: anyone with
+  // Reports may read it, and the roles that may edit the directory (finance, staff) may write it.
+  // Giving and finance figures inside it still need those items; the handler strips them otherwise.
+  // member, volunteer and compensation were already refused above.
+  if (seg === 'annual-reports' || seg.startsWith('annual-reports/')) {
+    if (!canView('reports')) return json({ error: 'Access denied' }, 403);
+    const arEdit = canEditItem('directory');
+    if (method !== 'GET' && !arEdit) return json({ error: 'Access denied: this role can read the annual report but not change it' }, 403);
+    const actor = (await getAuthInfo(req, env).catch(() => null))?.username || role;
+    return await handleAnnualReportApi(req, env, method, seg, db, {
+      canEdit: arEdit, giving: canView('giving'), finance: canView('finance'), actor,
+    });
   }
 
   // ── Dashboard ────────────────────────────────────────────────────

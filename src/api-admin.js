@@ -1032,6 +1032,7 @@ async function handleAdminApiRoutes(req, env, url, method) {
       seg.startsWith('prayer-requests') || seg.startsWith('engagement') ||
       seg.startsWith('utils/')         || seg.startsWith('tuition-aid') ||
       seg.startsWith('finance')        || seg.startsWith('brevo') ||
+      seg === 'annual-reports' || seg.startsWith('annual-reports/') ||
       seg === 'dashboard'      || seg === 'board'              ||
       seg === 'directory') {
     try {
