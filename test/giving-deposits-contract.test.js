@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { handleContractsServiceApi } from '../src/api-contracts-service.js';
@@ -90,7 +90,7 @@ describe('Deposit tools for Finance (giving-deposit-v1 and the deposit write ops
       throw new Error(`Unexpected fetch in test: ${url}`);
     };
   });
-  afterEach(() => { globalThis.fetch = originalFetch; });
+  afterEach(() => { globalThis.fetch = originalFetch; vi.useRealTimers(); });
 
   const env = (db) => ({ DB: db, FINANCE_CONTRACT_API_KEY: 'right-secret', FINANCE_ACCESS_TEAM_DOMAIN: TEAM, FINANCE_ACCESS_AUD: AUD });
   async function call(db, path, { email = 'sarah@example.test', method = 'GET', body, query = '' } = {}) {
@@ -125,6 +125,10 @@ describe('Deposit tools for Finance (giving-deposit-v1 and the deposit write ops
   }
 
   it('splits a batch across two deposits and refuses more than is left', async () => {
+    // Keep the fixed September fixtures within the rolling 90-day deposit queue.
+    // Mock only Date so asynchronous database and crypto operations use real timers.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-09-26T12:00:00Z'));
     const { db, raw } = setup();
     const first = await (await write(db, { op: 'deposit_batch', batch_id: 1, deposit_date: '2026-09-21', amount: '600.00' })).json();
     expect(first.ok).toBe(true);
