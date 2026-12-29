@@ -6,6 +6,7 @@
 // Tables hold a snapshot, not a live view: what was printed must not move afterward. Figures
 // Connect knows are written into a table when the report is started and when someone presses
 // "Fill in from Connect"; those cells are marked a:1, and a cell a person typed is never replaced.
+// The year-end job also saves an independent membership snapshot and fills those three cells.
 //
 // Sections with `needs` ('giving' or 'finance') carry money totals. A role without that permission
 // gets the section's heading only, and cannot change it.
@@ -13,6 +14,7 @@ import { json } from './auth.js';
 import { validateImageUpload } from './api-people.js';
 import { ensureGivingYearRollups } from './giving-rollups.js';
 import { resolveFundScope } from './api-giving-analytics-contracts.js';
+import { captureYearEndMembership, centralCalendarYear, currentMembershipCounts, MEMBERSHIP_COUNT_KEYS, membershipSnapshotsFor } from './annual-membership-snapshots.js';
 
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const LIMITS = { title: 200, group: 120, body: 60000, label: 120, cell: 60, caption: 600, rows: 60, photos: 40, sections: 120 };
@@ -70,16 +72,13 @@ const n = (r) => Number(r?.n) || 0;
 async function figuresFor(db, year, key) {
   const years = [year - 1, year];
   if (key === 'membership') {
-    // Members, confirmed members and households are only known as of today, so they are filled for
-    // a report on this year, or on last year while it is being finished. The comparison column
-    // comes from the report saved last year.
-    const thisYear = Number(new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }).slice(0, 4));
-    const current = year === thisYear || year === thisYear - 1;
-    const member = "active=1 AND LOWER(member_type)='member'";
-    const [baptized, confirmed, households, prior, register, deaths] = await Promise.all([
-      db.prepare(`SELECT COUNT(*) AS n FROM people WHERE ${member} AND baptized=1`).first(),
-      db.prepare(`SELECT COUNT(*) AS n FROM people WHERE ${member} AND confirmed=1`).first(),
-      db.prepare(`SELECT COUNT(DISTINCT household_id) AS n FROM people WHERE ${member} AND household_id IS NOT NULL AND household_id != ''`).first(),
+    // A saved snapshot wins for both columns; for older years without one, use
+    // last year's saved report for comparison. Never use today's directory to
+    // fill an already-ended year's counts. New members remains a manual input.
+    const thisYear = centralCalendarYear();
+    const snapshots = await membershipSnapshotsFor(db, year);
+    const [live, prior, register, deaths] = await Promise.all([
+      years.includes(thisYear) && !snapshots.has(thisYear) ? currentMembershipCounts(db) : null,
       db.prepare("SELECT table_json FROM annual_report_sections WHERE year=? AND key='membership'").bind(year - 1).first(),
       db.prepare(`SELECT type, substr(event_date,1,4) AS y, COUNT(*) AS n FROM church_register
                    WHERE type IN ('baptism','confirmation') AND event_date >= ? AND event_date < ? GROUP BY type, y`)
@@ -90,11 +89,16 @@ async function figuresFor(db, year, key) {
     ]);
     const saved = parseTable(prior?.table_json);
     const before = (k) => saved?.rows.find((r) => r.k === k)?.cells.at(-1)?.v || null;
-    const now = (r) => (current && n(r) ? whole(n(r)) : null);
+    const membershipCount = (k, y) => {
+      const snapshot = snapshots.get(y);
+      if (snapshot) return whole(snapshot[k]);
+      if (y === thisYear && live) return whole(live[k]);
+      return y === year - 1 ? before(k) : null;
+    };
     const reg = (type) => years.map((y) => whole(n((register.results || []).find((r) => r.type === type && r.y === String(y)))));
     return {
-      baptized: [before('baptized'), now(baptized)], confirmed: [before('confirmed'), now(confirmed)],
-      households: [before('households'), now(households)], new: [before('new'), null],
+      ...Object.fromEntries(MEMBERSHIP_COUNT_KEYS.map(k => [k, years.map(y => membershipCount(k, y))])),
+      new: [before('new'), null],
       baptisms: reg('baptism'), confirmations: reg('confirmation'),
       deaths: years.map((y) => whole(n((deaths.results || []).find((r) => r.y === String(y))))),
     };
@@ -163,6 +167,44 @@ export function applyFigures(table, figures) {
     });
   }
   return changed;
+}
+
+// Preserve the immutable capture separately from report drafts, then update just
+// these three report rows (including a next-year report already started). Use the
+// same revision guard as the editor; a concurrent edit is re-read, never clobbered.
+export async function saveYearEndMembershipSnapshot(db, scheduledTime, now = Date.now()) {
+  const snapshot = await captureYearEndMembership(db, scheduledTime, now);
+  const year = Number(snapshot.year);
+  const rows = (await db.prepare(
+    "SELECT id, year, table_json, rev FROM annual_report_sections WHERE key='membership' AND year IN (?, ?)"
+  ).bind(year, year + 1).all()).results || [];
+  let updated = 0;
+  for (let section of rows) {
+    const priorColumn = Number(section.year) === year + 1;
+    const figures = Object.fromEntries(MEMBERSHIP_COUNT_KEYS.map(k => [k,
+      priorColumn ? [whole(snapshot[k]), null] : [null, whole(snapshot[k])]]));
+    for (let attempt = 0; section && attempt < 3; attempt++) {
+      const table = parseTable(section.table_json);
+      if (!applyFigures(table, figures)) break;
+      const result = await db.prepare(`UPDATE annual_report_sections SET table_json=?, rev=rev+1,
+        updated_by='year-end membership snapshot', updated_at=datetime('now') WHERE id=? AND rev=?`)
+        .bind(JSON.stringify(table), section.id, section.rev).run();
+      if (result.meta?.changes) { updated++; break; }
+      section = await db.prepare('SELECT id, year, table_json, rev FROM annual_report_sections WHERE id=?').bind(section.id).first();
+      if (section && attempt === 2) throw new Error('Year-end snapshot saved; membership report changed concurrently, retry the report update');
+    }
+  }
+  return { year, captured_at: snapshot.captured_at, updated_reports: updated };
+}
+
+async function membershipSources(db, year) {
+  const snapshots = await membershipSnapshotsFor(db, year);
+  const currentYear = centralCalendarYear();
+  return [year - 1, year].map(y => {
+    const snapshot = snapshots.get(y);
+    return snapshot ? { year: y, source: 'year-end', captured_at: snapshot.captured_at }
+      : { year: y, source: y === currentYear ? 'live' : y < currentYear ? 'legacy' : 'future' };
+  });
 }
 
 // ── Cleaning what the browser sends ─────────────────────────────────────────────────────────────
@@ -245,7 +287,7 @@ export async function handleAnnualReportApi(req, env, method, seg, db, access) {
 
   if (!what && method === 'GET') {
     const rows = (await db.prepare('SELECT * FROM annual_report_sections WHERE year=? ORDER BY sort_order, id').bind(year).all()).results || [];
-    return json({ year, can_edit: access.canEdit, sections: rows.map((s) => present(s, access)) });
+    return json({ year, can_edit: access.canEdit, sections: rows.map((s) => present(s, access)), membership_sources: await membershipSources(db, year) });
   }
 
   if (what === 'order' && !id && method === 'PUT') {
@@ -291,12 +333,22 @@ export async function handleAnnualReportApi(req, env, method, seg, db, access) {
         "UPDATE annual_report_sections SET table_json=?, rev=rev+1, updated_by=?, updated_at=datetime('now') WHERE id=? AND rev=? RETURNING *"
       ).bind(JSON.stringify(table), access.actor, id, s.rev).first() : s;
       if (!saved) return conflict(await db.prepare('SELECT * FROM annual_report_sections WHERE id=?').bind(id).first());
-      return json({ ok: true, changed, section: present(saved, access) });
+      return json({ ok: true, changed, section: present(saved, access),
+        ...(s.key === 'membership' ? { membership_sources: await membershipSources(db, year) } : {}) });
     }
 
     if (!fill && method === 'PUT') {
       const b = await body();
       const table = cleanTable(b.table, parseTable(s.table_json));
+      // A browser left open across midnight may still have pre-capture automatic
+      // counts. Even if the editor keeps its version after a revision conflict,
+      // keep the snapshot's values for automatic cells; honor typed overrides.
+      let refreshedMembership = false;
+      if (s.key === 'membership' && table) {
+        const snapshots = await membershipSnapshotsFor(db, year);
+        refreshedMembership = !!applyFigures(table, Object.fromEntries(MEMBERSHIP_COUNT_KEYS.map(k => [k,
+          [year - 1, year].map(y => snapshots.has(y) ? whole(snapshots.get(y)[k]) : null)])));
+      }
       const photos = cleanPhotos(b.photos, year);
       const saved = await db.prepare(
         `UPDATE annual_report_sections SET group_label=?, title=?, body=?, table_json=?, photos_json=?, hidden=?,
@@ -306,7 +358,7 @@ export async function handleAnnualReportApi(req, env, method, seg, db, access) {
       if (!saved) return conflict(await db.prepare('SELECT * FROM annual_report_sections WHERE id=?').bind(id).first());
       const kept = new Set(photos.map((p) => p.key));
       await dropPhotos(JSON.parse(s.photos_json || '[]').map((p) => p.key).filter((k) => !kept.has(k)));
-      return json({ ok: true, rev: saved.rev });
+      return json({ ok: true, rev: saved.rev, ...(refreshedMembership ? { table, membership_sources: await membershipSources(db, year) } : {}) });
     }
 
     if (!fill && method === 'DELETE') {

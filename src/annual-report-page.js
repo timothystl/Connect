@@ -118,7 +118,7 @@ figcaption{font-style:italic;font-size:.95rem;padding:8px 0;overflow-wrap:anywhe
 var API='/admin/api/annual-reports';
 var main=document.getElementById('main'),notes=document.getElementById('notes'),jump=document.getElementById('jump');
 var year=Number((location.search.match(/[?&]year=(\d{4})/)||[])[1])||0;
-var canEdit=false,sections=[],uploading=0;
+var canEdit=false,sections=[],uploading=0,membershipSources=[];
 
 function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;}
 function button(txt,fn,cls){var b=el('button',cls||'',txt);b.type='button';b.onclick=fn;return b;}
@@ -183,7 +183,12 @@ function save(s){
   if(s.gone||s.conflict||!s.dirty)return Promise.resolve();
   if(s.saving)return s.saving.then(function(){return save(s);});
   s.dirty=false;
-  s.saving=api('PUT','/'+year+'/sections/'+s.id,payload(s)).then(function(d){s.rev=d.rev;s.saving=null;s.failed=false;settle();},function(e){
+  s.saving=api('PUT','/'+year+'/sections/'+s.id,payload(s)).then(function(d){
+    s.rev=d.rev;s.saving=null;s.failed=false;
+    if(d.membership_sources)membershipSources=d.membership_sources;
+    if(d.table&&!s.dirty){s.table=d.table;redraw(s);}
+    settle();
+  },function(e){
     s.saving=null;s.dirty=true;
     if(e.status===409&&e.data.section){showConflict(s,e.data.section);settle();return;}
     s.failed=true;status('Not saved: '+e.message,true);
@@ -282,6 +287,14 @@ function drawTable(s,a){
   bar.append(button('Add a row',function(){s.table.rows.push({k:'',label:'',cells:s.table.cols.map(function(){return {v:''};})});redraw(s);touch(s);}));
   if(s.fillable)bar.append(el('span','','Shaded figures came from Connect. Figures you type are never replaced.'));
   a.append(bar);
+  if(s.key==='membership'){
+    var sourceText=membershipSources.map(function(m){
+      var source=m.source==='year-end'?'year-end snapshot saved '+new Date(m.captured_at).toLocaleString('en-US',{timeZone:'America/Chicago',dateStyle:'medium',timeStyle:'short'})+' CT':
+        m.source==='live'?'current directory until year end':m.source==='legacy'?'no saved year-end snapshot; verify historical figures':'not available yet';
+      return m.year+': '+source;
+    });
+    a.append(el('p','note edit','Baptized, confirmed and household counts — '+sourceText.join(' · ')+'. New member totals are entered manually.'));
+  }
 }
 function redraw(s){var old=s.node;old.replaceWith(render(s));blankCheck(s);}
 function fillIn(s){
@@ -289,6 +302,7 @@ function fillIn(s){
   save(s).then(function(){
     if(s.dirty||s.conflict)return;
     return api('POST','/'+year+'/sections/'+s.id+'/fill').then(function(d){
+      if(d.membership_sources)membershipSources=d.membership_sources;
       if(s.dirty)return showConflict(s,d.section);
       replace(s,d.section);status(d.changed?d.changed+(d.changed===1?' figure':' figures')+' filled in':'Already up to date');
     });
@@ -358,7 +372,7 @@ function nav(){
 }
 function openReport(){
   api('GET','/'+year).then(function(d){
-    canEdit=d.can_edit;sections=d.sections;document.body.classList.toggle('edit-on',canEdit);
+    canEdit=d.can_edit;sections=d.sections;membershipSources=d.membership_sources||[];document.body.classList.toggle('edit-on',canEdit);
     document.title=year+' Annual Report · Timothy Lutheran Church';
     document.getElementById('heading').textContent=year+' Annual Report';
     document.getElementById('reportbar').hidden=false;document.getElementById('add').hidden=!canEdit;

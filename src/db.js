@@ -2477,6 +2477,15 @@ async function _doInitDb(db) {
        updated_at  TEXT    NOT NULL DEFAULT (datetime('now'))
      )`,
     `CREATE INDEX IF NOT EXISTS idx_annual_report_sections_year ON annual_report_sections(year, sort_order)`,
+    // (see migrations/0070_annual_membership_snapshots.sql): captured once at year end.
+    `CREATE TABLE IF NOT EXISTS annual_membership_snapshots (
+       year        INTEGER PRIMARY KEY,
+       baptized    INTEGER NOT NULL CHECK (baptized >= 0),
+       confirmed   INTEGER NOT NULL CHECK (confirmed >= 0),
+       households  INTEGER NOT NULL CHECK (households >= 0),
+       scheduled_at TEXT NOT NULL,
+       captured_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+     )`,
   ];
   // Every statement here is either an idempotent CREATE ... IF NOT EXISTS, or an ALTER TABLE
   // ADD COLUMN — SQLite has no "ADD COLUMN IF NOT EXISTS", so a re-run always throws "duplicate

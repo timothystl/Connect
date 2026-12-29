@@ -36,6 +36,8 @@ import { PRIVACY_HTML, TERMS_HTML } from './src/legal-pages.js';
 import { COORDINATOR_GUIDE_HTML } from './src/coordinator-guide.js';
 import { sendBirthdayEmails, sendAnniversaryEmails, sendBirthdayTexts, sendAnniversaryTexts, centralDayOfWeek } from './src/api-emails.js';
 import { ANNUAL_REPORT_HTML } from './src/annual-report-page.js';
+import { YEAR_END_MEMBERSHIP_CRON } from './src/annual-membership-snapshots.js';
+import { saveYearEndMembershipSnapshot } from './src/api-annual-report.js';
 import { sendWebPush } from './src/push-sender.js';
 import { notifyAdminPush } from './src/api-scheduler.js';
 
@@ -107,6 +109,16 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
+    if (event.cron === YEAR_END_MEMBERSHIP_CRON) {
+      // Keep this separate from the daily job so retries never send extra emails/texts/pushes.
+      // Let failures propagate to the cron log; the next scheduled retry is idempotent.
+      ctx.waitUntil((async () => {
+        await initDb(env.DB);
+        const result = await saveYearEndMembershipSnapshot(env.DB, event.scheduledTime);
+        console.log('Year-end membership snapshot:', JSON.stringify(result));
+      })());
+      return;
+    }
     ctx.waitUntil((async () => {
       try { await initDb(env.DB); } catch (e) { console.error('Cron DB init error:', e.message); return; }
       // The cron runs daily against the full dataset — a plausible source for a future usage
