@@ -57,12 +57,13 @@ function volLoadSignups() {
     .catch(function() { if (listEl) listEl.innerHTML = '<span style="color:var(--danger);">Error loading sign-ups.</span>'; });
 }
 
-function volSetSignupStatus(id, status) {
+function volSetSignupStatus(id, status, eventId) {
   api('/admin/api/signups/' + id + '/status', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: status }) })
     .then(function(d) {
       if (!d.ok) { alert(d.error || 'Could not update status.'); return; }
       var s = _volSignupsCache.find(function(x){ return x.id === id; });
       if (s) s.status = status;
+      if (eventId) volLoadEventRoster(eventId);
       volRenderStatusPills();
       volRenderSignupsList();
     }).catch(function(err) { if (err.message !== 'Unauthorized') alert('Error: ' + err.message); });
@@ -712,9 +713,9 @@ function volRenderEventDetail() {
       + '<div><div style="font-size:.7rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--warm-gray);">Slots filled</div><div style="font-family:var(--font-head);font-size:1.25rem;color:var(--steel-anchor);">' + totalFilled + ' / ' + totalSlots + '</div></div>'
       + '<div id="vol-ev-signups-stat-' + ev.id + '"><div style="font-size:.7rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--warm-gray);">Signups</div><div style="font-family:var(--font-head);font-size:1.25rem;color:var(--steel-anchor);">&hellip;</div></div>'
       + '</div>'
-      + '<h4 style="font-family:var(--font-head);font-size:.92rem;color:var(--steel-anchor);margin:0 0 8px;">Volunteers signed up</h4>'
+      + '<h4 style="font-family:var(--font-head);font-size:.92rem;color:var(--steel-anchor);margin:0 0 8px;">Event roster</h4>'
       + '<div id="vol-ev-roster-' + ev.id + '" style="font-size:.85rem;color:var(--warm-gray);">Loading&hellip;</div>';
-    volLoadEventRoster(ev.id);
+
   }
 
   // Admin only: who coordinates this event. Loaded separately so the list of accounts is
@@ -728,7 +729,11 @@ function volRenderEventDetail() {
 
   // Directly under the top bar: on an event with many shifts the bottom of the page is a
   // long scroll away, and this is the one control an administrator comes here to find.
+  if (useTs && !(ev.roles||[]).length) {
+    body += '<h4>Event roster</h4><div id="vol-ev-roster-' + ev.id + '">Loading…</div>';
+  }
   detailEl.innerHTML = topBar + coordBox + fields + body;
+  if (!useTs || !(ev.roles||[]).length) volLoadEventRoster(ev.id);
   if (coordBox) volLoadCoordinators(ev.id);
   if (useTs) volLoadShiftNames(ev.id);
 }
@@ -973,26 +978,38 @@ function volSendRemind() {
     }).catch(function(err) { status.textContent = 'Error: ' + err.message; btn.disabled = false; });
 }
 
+function volPartySize(s) {
+  var match = /^Number attending: ([1-9]\d{0,2})$/m.exec(s.notes || '');
+  return match ? Number(match[1]) : 0;
+}
+
 function volLoadEventRoster(evId) {
-  api('/admin/api/signups?ministry=events').then(function(d) {
+  return api('/admin/api/signups?event_id=' + evId).then(function(d) {
     var rows = (d.signups||[]).filter(function(s){ return s.event_id === evId; });
     var el = document.getElementById('vol-ev-roster-' + evId);
     var statEl = document.getElementById('vol-ev-signups-stat-' + evId);
     if (statEl) statEl.querySelector('div:last-child').textContent = rows.length;
     if (!el) return;
     if (!rows.length) { el.innerHTML = '<div style="padding:10px 0;color:var(--warm-gray);">No signups yet.</div>'; return; }
-    el.innerHTML = rows.map(function(s) {
+    var guests = rows.filter(function(s){ return volPartySize(s) && s.status !== 'declined'; });
+    var total = guests.reduce(function(sum,s){ return sum + volPartySize(s); },0);
+    var summary = rows.some(volPartySize) ? '<p><strong>' + total + ' attending</strong> · ' +
+      guests.length + ' active website signups</p>' : '';
+    el.innerHTML = summary + rows.map(function(s) {
       var roles = []; try { roles = JSON.parse(s.roles || '[]'); } catch {}
       var status = s.status || 'new';
-      var statusSelect = '<select class="status-pill status-' + status + '" onchange="volSetSignupStatus(' + s.id + ',this.value)">'
+      var statusSelect = '<select class="status-pill status-' + status + '" onchange="volSetSignupStatus(' + s.id + ',this.value,' + evId + ') ">'
         + Object.keys(VOL_STATUS_LABELS).map(function(st) { return '<option value="' + st + '"' + (st===status?' selected':'') + '>' + VOL_STATUS_LABELS[st] + '</option>'; }).join('')
         + '</select>';
       return '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--linen);">'
         + '<div><div style="font-weight:600;color:var(--charcoal);">' + esc(s.name) + '</div>'
-        + '<div style="font-size:.78rem;color:var(--warm-gray);">' + (roles.length ? esc(roles.join(', ')) : 'No role specified') + (s.email ? ' &middot; ' + esc(s.email) : '') + '</div></div>'
+        + '<div style="font-size:.78rem;color:var(--warm-gray);">' + (volPartySize(s) ? 'Party of ' + volPartySize(s) : roles.length ? esc(roles.join(', ')) : 'No role specified') + (s.phone ? ' &middot; ' + esc(s.phone) : '') + (s.email ? ' &middot; ' + esc(s.email) : '') + '</div></div>'
         + statusSelect
         + '</div>';
     }).join('');
+  }).catch(function(){
+    var el = document.getElementById('vol-ev-roster-' + evId);
+    if (el) el.textContent = 'Could not load this roster. Reopen the event to retry.';
   });
 }
 
@@ -1213,11 +1230,27 @@ function volRosterRows(d) {
   return rows;
 }
 
+async function volRosterExport(evId) {
+  var d = await api('/admin/api/events/' + evId + '/roster');
+  if ((d.roster || []).length) return d;
+  var signups = await api('/admin/api/signups?event_id=' + evId);
+  d.parties = (signups.signups || []).filter(function(s){
+    return s.event_id === evId && volPartySize(s) && s.status !== 'declined';
+  });
+  return d;
+}
+
 function volDownloadRoster(evId) {
-  api('/admin/api/events/' + evId + '/roster').then(function(d) {
+  volRosterExport(evId).then(function(d) {
     var head = ['Day', 'Time', 'Shift', 'Lead', 'Filled', 'Volunteer', 'Phone', 'Email', 'Status'];
     // csvRow (js-core) is the app's one CSV escaper, formula guard included.
-    var csv = [head].concat(volRosterRows(d)).map(csvRow).join('\r\n');
+    var rows = [head].concat(volRosterRows(d));
+    if (d.parties && d.parties.length) {
+      rows = [['Name', 'Attending', 'Phone', 'Email']].concat(d.parties.map(function(s){
+        return [s.name, volPartySize(s), s.phone, s.email];
+      }));
+    }
+    var csv = rows.map(csvRow).join('\r\n');
     var blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -1232,9 +1265,16 @@ function volPrintRoster(evId) {
   var w = window.open('', '_blank');
   if (!w) { alert('Please allow pop-ups for Connect to print the roster.'); return; }
   w.document.write('<p style="font-family:sans-serif">Loading roster&hellip;</p>');
-  api('/admin/api/events/' + evId + '/roster').then(function(d) {
+  volRosterExport(evId).then(function(d) {
     var ev = d.event || {};
     var out = [], lastDay = null;
+    if (d.parties && d.parties.length) {
+      var total = d.parties.reduce(function(sum,s){return sum + volPartySize(s);},0);
+      out.push('<h2>' + total + ' attending</h2><table>' + d.parties.map(function(s){
+        return '<tr><td>' + esc(s.name) + ' · Party of ' + volPartySize(s) + '</td><td>' +
+          esc(s.phone || '') + '</td><td>' + esc(s.email || '') + '</td></tr>';
+      }).join('') + '</table>');
+    }
     (d.roster || []).forEach(function(r) {
       var day = r.role_date ? volFormatDayLabel(r.role_date) : 'No date set';
       if (day !== lastDay) { out.push('<h2>' + esc(day) + '</h2>'); lastDay = day; }
@@ -1256,8 +1296,8 @@ function volPrintRoster(evId) {
       + 'td:nth-child(1){width:38%;}td:nth-child(2){width:22%;}'
       + 'tr.open td{color:#999;font-style:italic;}button{margin:0 0 12px;}@media print{button{display:none;}body{margin:0;}}'
       + '</style></head><body><button onclick="window.print()">Print</button><h1>' + esc(ev.name || 'Roster') + '</h1>'
-      + '<p class="sub">Printed ' + esc(new Date().toLocaleDateString()) + '. Volunteers&rsquo; contact details are for this event only.</p>'
-      + (out.join('') || '<p>No shifts yet.</p>') + '</body></html>');
+      + '<p class="sub">Printed ' + esc(new Date().toLocaleDateString()) + '. Contact details are for this event only.</p>'
+      + (out.join('') || '<p>No active signups or shifts yet.</p>') + '</body></html>');
     w.document.close();
   }).catch(function(err) { w.close(); alert((err && err.message) || 'Could not load the roster.'); });
 }

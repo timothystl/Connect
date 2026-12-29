@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { handleSignup } from '../src/api-scheduler.js';
 
@@ -10,7 +10,7 @@ function makeTestDb() {
   sqlite.exec(`CREATE TABLE serve_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
-    hidden INTEGER NOT NULL DEFAULT 0
+    event_date TEXT DEFAULT '', hidden INTEGER NOT NULL DEFAULT 0
   )`);
   // Every test in this file signs up against event_id=1 — seed it open (not hidden)
   // so the hidden-event lock (see test/serve-event-hidden-lock.test.js) doesn't
@@ -180,4 +180,40 @@ describe('handleSignup — additional shifts / additional ways to serve', () => 
     const count = await env.DB.prepare('SELECT COUNT(*) as n FROM signups WHERE event_id=1').first();
     expect(count.n).toBe(2);
   });
+});
+
+it('confirms a family once with the event name and party size, preserving the original on replay', async () => {
+  const DB = makeTestDb();
+  const env = {DB, RESEND_API_KEY:'example',EMAIL_FROM:'office@example.org'};
+  const form = {name:'Example',email:'example@example.org',event_id:1,attending:4};
+  const mail = vi.fn(async () => Response.json({ok:true}));
+  vi.stubGlobal('fetch',mail);
+  try {
+    expect((await handleSignup(makeReq(form),env)).status).toBe(200);
+    expect((await (await handleSignup(makeReq({...form,attending:2}),env)).json()).already_signed_up).toBe(true);
+    expect(DB._raw.prepare('SELECT notes FROM signups').all()).toEqual([{notes:'Number attending: 4'}]);
+    expect(mail).toHaveBeenCalledTimes(1);
+    const message = JSON.parse(mail.mock.calls[0][1].body);
+    expect(message.text).toContain('Test Event');
+    expect(message.text).toContain('Number attending: 4');
+    expect(message.text).not.toContain('volunteer');
+    expect((await handleSignup(makeReq({...form,attending:0}),env)).status).toBe(400);
+    seedRole(DB,1,'Shift',2,'2099-10-01');
+    expect((await handleSignup(makeReq(form),env)).status).toBe(409);
+  } finally {vi.unstubAllGlobals();}
+});
+
+it('displays party sizes and totals active guests for the selected event only', async () => {
+  const {JS_VOLUNTEERS} = await import('../src/frontend/js-volunteers.js');
+  const el = {};
+  const render = new Function('api','document','esc',JS_VOLUNTEERS.split('</script>')[0]+';return volLoadEventRoster;')(
+    async () => ({signups:[{event_id:1,name:'Family',notes:'Number attending: 4'},
+      {event_id:1,name:'Friend',notes:'Number attending: 1'},
+      {event_id:1,name:'Absent',notes:'Number attending: 2',status:'declined'},
+      {event_id:2,name:'Other',notes:'Number attending: 9'}]}),
+    {getElementById:id=>id==='vol-ev-roster-1'?el:null}, String);
+  await render(1);
+  expect(el.innerHTML).toContain('5 attending');
+  expect(el.innerHTML).toContain('Party of 4');
+  expect(el.innerHTML).not.toContain('Other');
 });
