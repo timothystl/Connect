@@ -527,6 +527,25 @@ export async function handleSignup(req, env) {
   // Server-side backstop for the "registrations on hold" lock — the public
   // pages never render a submit control for a hidden event, but this closes
   // the gap for a direct POST (a stale tab, a replayed request).
+  // Website guests use the existing one-email-per-event signup. Keep the
+  // structured line in Notes readable in earlier clients and exports.
+  let attendanceEvent = '';
+  if (data.attending !== undefined) {
+    if (!Number.isSafeInteger(data.attending) || data.attending < 1 || data.attending > 999 ||
+        !Number.isSafeInteger(eventId) || eventId < 1 || roleIds.length || requestedLabels.length) {
+      return json({ok:false,error:'Invalid event or number attending.'},400);
+    }
+    const event = await env.DB.prepare(`SELECT name, event_date FROM serve_events
+      WHERE id=? AND hidden=0 AND NOT EXISTS (SELECT 1 FROM serve_roles WHERE event_id=serve_events.id)`)
+      .bind(eventId).first();
+    if (!event || (event.event_date && event.event_date.slice(0,10) < new Date().toLocaleDateString('sv-SE',{timeZone:'America/Chicago'}))) {
+      return json({ok:false,error:'This event is not accepting signups.'},409);
+    }
+    attendanceEvent = event.name || 'Timothy event';
+    data.notes = 'Number attending: ' + data.attending;
+    data.ministry = 'events';
+  }
+
   if (eventId) {
     const evCheck = await env.DB.prepare('SELECT hidden FROM serve_events WHERE id=?').bind(eventId).first();
     if (evCheck && evCheck.hidden) {
@@ -625,7 +644,7 @@ export async function handleSignup(req, env) {
     const ministryLabel = ministryLabels[ministry] || ministry;
     const rolesList = allRoleLabels.length ? allRoleLabels.join(', ') : '';
     const rolesLine = rolesList ? `\nRoles/shifts on file: ${rolesList}` : '';
-    const intro = merged
+    const intro = attendanceEvent ? `Thank you for signing up for ${attendanceEvent}!\nNumber attending: ${data.attending}` : merged
       ? `Thanks — we've added this to your existing sign-up at Timothy Lutheran Church!`
       : `Thank you for signing up to volunteer at Timothy Lutheran Church!`;
     const text = `Hi ${name},\n\n${intro}\n\n`
@@ -636,7 +655,7 @@ export async function handleSignup(req, env) {
       method: 'POST',
       headers: { 'Authorization': 'Bearer ' + resendKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ from: emailFrom, to: email, reply_to: officeEmail(env),
-        subject: merged ? 'Added to your sign-up at Timothy!' : 'Thanks for signing up to serve at Timothy!', text }),
+        subject: attendanceEvent ? 'Event signup confirmed at Timothy' : merged ? 'Added to your sign-up at Timothy!' : 'Thanks for signing up to serve at Timothy!', text }),
     }).catch(() => { /* non-fatal */ });
   }
 
@@ -648,12 +667,12 @@ export async function handleSignup(req, env) {
       const notifyEmailRow = await env.DB.prepare("SELECT value FROM chms_config WHERE key='volunteer_public_email'").first();
       const notifyTo = (notifyEmailRow && notifyEmailRow.value) || officeEmail(env);
       const rolesList = allRoleLabels.length ? allRoleLabels.join(', ') : '';
-      const notifyText = `${merged ? 'Additional volunteer sign-up' : 'New volunteer sign-up'}:\n\nName: ${name}\nEmail: ${email}\nPhone: ${data.phone || '(none)'}\nMinistry: ${data.ministry || '(none)'}${rolesList ? `\nRoles/shifts on file: ${rolesList}` : ''}${data.notes ? `\nNotes: ${data.notes}` : ''}`;
+      const notifyText = `${attendanceEvent ? 'New signup for ' + attendanceEvent : merged ? 'Additional volunteer sign-up' : 'New volunteer sign-up'}:\n\nName: ${name}\nEmail: ${email}\nPhone: ${data.phone || '(none)'}\nMinistry: ${data.ministry || '(none)'}${rolesList ? `\nRoles/shifts on file: ${rolesList}` : ''}${data.notes ? `\nNotes: ${data.notes}` : ''}`;
       await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { 'Authorization': 'Bearer ' + resendKey, 'Content-Type': 'application/json' },
         body: JSON.stringify({ from: emailFrom, to: notifyTo, reply_to: email,
-          subject: `${merged ? 'Additional volunteer sign-up' : 'New volunteer sign-up'}: ${name}`, text: notifyText }),
+          subject: `${attendanceEvent ? 'New signup for ' + attendanceEvent : merged ? 'Additional volunteer sign-up' : 'New volunteer sign-up'}: ${name}`, text: notifyText }),
       }).catch(() => { /* non-fatal */ });
     }
   }
@@ -663,7 +682,7 @@ export async function handleSignup(req, env) {
   // "Notifications" opt-in, a different audience than volunteer_public_email).
   if (!alreadySignedUp) {
     await notifyAdminPush(env, {
-      title: merged ? 'Volunteer sign-up updated' : 'New volunteer sign-up',
+      title: attendanceEvent ? 'New event signup' : merged ? 'Volunteer sign-up updated' : 'New volunteer sign-up',
       body: name + (merged ? ' added a shift' : ' signed up') + (data.ministry ? ' — ' + data.ministry : ''),
       tag: 'connect-signup',
       url: '/#volunteers',
