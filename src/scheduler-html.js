@@ -1,5 +1,7 @@
 // ── Scheduler HTML template ────────────────────────────────────────────────────
 // Full page HTML for the worship scheduler app at /scheduler
+import { READING_SHEETS_JS } from './scheduler-reading-sheets.js';
+
 export const SCHEDULER_HTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1293,7 +1295,9 @@ body.embedded #app-content { display:block!important; }
         <label for="reminder-readings-mode" style="display:block;margin:0 0 6px;font-size:.86rem;font-weight:600;color:var(--steel-anchor);">Readings for the Lector and Liturgist</label>
         <select id="reminder-readings-mode" style="padding:5px 10px;border:1px solid var(--border);border-radius:6px;background:white;font-family:var(--font-body);font-size:.84rem;color:var(--steel-anchor);max-width:100%;">
           <option value="link">Reference and a link to esv.org</option>
-          <option value="pdf">Attach the full text as a PDF</option>
+          <option value="pdf">Attach both reading sheets (PDF)</option>
+          <option value="pdf-sheet">Attach the two-sided readings sheet (PDF)</option>
+          <option value="pdf-lect">Attach the lectionary-style pages (PDF)</option>
           <option value="inline">Put the full text in the email</option>
         </select>
         <div id="reminder-esv-note" style="margin-top:6px;font-size:.78rem;color:var(--warm-gray);"></div>
@@ -1645,14 +1649,17 @@ function esvTextFor(map, ref) {
 var _esvConfigured = false;
 
 // How the readings travel: 'link' (reference + esv.org link, no key needed),
-// 'pdf' (full text as an attached sheet) or 'inline' (full text in the body).
+// 'pdf' (both printable sheets attached), 'pdf-sheet' (just the two-sided
+// readings sheet), 'pdf-lect' (just the lectionary-style pages) or 'inline'
+// (full text in the body).
 // Always 'link' when the Worker holds no key, so the question never even
 // reaches the network.
 function readingsModeNow() {
   if (!_esvConfigured) return 'link';
   var m = getOfficeCopyPref().readings;
-  return (m === 'inline' || m === 'link') ? m : 'pdf';   // PDF is the default
+  return (m === 'inline' || m === 'link' || m === 'pdf-sheet' || m === 'pdf-lect') ? m : 'pdf';   // both sheets by default
 }
+function readingsModeIsPdf(m) { return m === 'pdf' || m === 'pdf-sheet' || m === 'pdf-lect'; }
 // Both full-text modes need the passages fetched; only 'link' does not.
 function esvWantedNow() { return readingsModeNow() !== 'link'; }
 
@@ -1676,19 +1683,25 @@ function esvRefsForTasks(tasks) {
 // browser call to api.esv.org is blocked by CSP and would expose it anyway).
 // ALWAYS resolves, never rejects: a missing key or a bad reference must not
 // stop an assignment email going out, it just falls back to a link.
-function esvFetchPassages(refs) {
+// layout 'lines' asks the Worker to keep paragraph and poetry indentation, which
+// the reading sheets need; passages it returns separately (verses the lectionary
+// skips) are then joined around a line holding only an ellipsis, and the leading
+// indentation is kept rather than trimmed.
+function esvFetchPassages(refs, layout) {
   var s = getBreezeSettings();
   var out = {};
   if (!refs || !refs.length) return Promise.resolve(out);
   return Promise.all(refs.map(function(ref) {
-    return fetch(s.workerUrl + '/esv/passage?q=' + encodeURIComponent(ref), {
+    return fetch(s.workerUrl + '/esv/passage?q=' + encodeURIComponent(ref) + (layout ? '&layout=' + encodeURIComponent(layout) : ''), {
       headers: s.workerSecret ? { 'X-Worker-Secret': s.workerSecret } : {},
     })
       .then(function(r) { return r.json(); })
       .then(function(d) {
         if (d && d.configured && Array.isArray(d.passages) && d.passages.length) {
-          var body = d.passages.join('\\n\\n').trim();
-          if (body) out[ref] = body;
+          var body = layout === 'lines'
+            ? d.passages.join('\\n\\n\\u2026\\n\\n').replace(/\\s+$/, '')
+            : d.passages.join('\\n\\n').trim();
+          if (body.trim()) out[ref] = body;
         }
       })
       .catch(function(){});
@@ -4648,11 +4661,12 @@ function ppBuildBulletinHtml(d) {
 }
 
 // ══════════════════════════════════════════════════════════════════
-// READINGS PDF — a printable sheet for the lectern, attached to the email
+// READINGS PDF — printable sheets for the lectern, attached to the email
 // ══════════════════════════════════════════════════════════════════
 // Embedding four passages inline makes an assignment email very long, so the
-// full text can instead ride along as a one-page-ish PDF the reader opens or
-// prints. Built here in the browser and base64'd, exactly like the .ics
+// full text can instead ride along as PDFs the reader opens or prints: the
+// two-sided readings sheet and the lectionary-style pages (breath lines and
+// pronunciations), either or both. Built here in the browser and base64'd, exactly like the .ics
 // attachment already is — no new Worker route, no library (this app carries no
 // third-party JS anywhere; see the hand-rolled xlsx reader in apps/finance/tuition-planner/xlsx-import.js
 // for the same choice on a different problem).
@@ -4731,123 +4745,18 @@ function pdfWrap(text, maxWidth, size) {
   return out;
 }
 
-// Flows styled blocks onto Letter pages and returns the PDF as a binary string
-// (one char per byte, so btoa can take it directly and the xref offsets below
-// are simply string lengths).
-function buildReadingsPdf(blocks) {
-  var PW = 612, PH = 792, ML = 72, MR = 72, MT = 72, MB = 60;
-  var colW = PW - ML - MR;
-  var pages = [], cur = [], y = PH - MT;
+// The sheets themselves (the two-sided readings sheet and the lectionary-style
+// pages, both built on the helpers above) come from src/scheduler-reading-sheets.js.
+${READING_SHEETS_JS}
 
-  function newPage() { if (cur.length) pages.push(cur); cur = []; y = PH - MT; }
-  blocks.forEach(function(b) {
-    var size = b.size || 11, lead = b.lead || (size * 1.38), bold = !!b.bold;
-    var lines = b.text === '' ? [''] : pdfWrap(b.text, colW, size);
-    if (b.spaceBefore) y -= b.spaceBefore;
-    lines.forEach(function(ln) {
-      if (y - lead < MB) newPage();
-      cur.push({ x: ML, y: y, size: size, bold: bold, text: ln });
-      y -= lead;
-    });
-    if (b.spaceAfter) y -= b.spaceAfter;
-  });
-  if (cur.length) pages.push(cur);
-  if (!pages.length) pages.push([]);
-
-  var streams = pages.map(function(items) {
-    var s = '';
-    items.forEach(function(it) {
-      if (!it.text) return;
-      s += 'BT /' + (it.bold ? 'FB' : 'FR') + ' ' + it.size + ' Tf '
-        + it.x + ' ' + it.y.toFixed(2) + ' Td (' + pdfEscape(it.text) + ') Tj ET\\n';
-    });
-    return s;
-  });
-
-  // Object ids: 1 catalog, 2 pages, 3 FR, 4 FB, then page/content pairs.
-  var objs = [];
-  var kids = [];
-  var firstPageId = 5;
-  pages.forEach(function(_, i) { kids.push((firstPageId + i * 2) + ' 0 R'); });
-
-  objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
-  objs[2] = '<< /Type /Pages /Count ' + pages.length + ' /Kids [' + kids.join(' ') + '] >>';
-  objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
-  objs[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
-  pages.forEach(function(_, i) {
-    var pid = firstPageId + i * 2, cid = pid + 1;
-    objs[pid] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + PW + ' ' + PH + ']'
-      + ' /Resources << /Font << /FR 3 0 R /FB 4 0 R >> >> /Contents ' + cid + ' 0 R >>';
-    objs[cid] = '<< /Length ' + streams[i].length + ' >>' + PDF_BS + 'nstream' + PDF_BS + 'n'
-      + streams[i] + 'endstream';
-  });
-
-  var out = '%PDF-1.4\\n';
-  var offsets = [];
-  for (var id = 1; id < objs.length; id++) {
-    offsets[id] = out.length;
-    out += id + ' 0 obj\\n' + objs[id].split(PDF_BS + 'n').join('\\n') + '\\nendobj\\n';
-  }
-  var xrefAt = out.length;
-  out += 'xref\\n0 ' + objs.length + '\\n0000000000 65535 f \\n';
-  for (var j = 1; j < objs.length; j++) {
-    out += ('0000000000' + offsets[j]).slice(-10) + ' 00000 n \\n';
-  }
-  out += 'trailer\\n<< /Size ' + objs.length + ' /Root 1 0 R >>\\nstartxref\\n' + xrefAt + '\\n%%EOF\\n';
-  return out;
-}
-
-// The reader's own sheet: who is reading, when, and the passages in full.
-// Returns null when there is nothing to put on it, so the caller attaches
-// nothing rather than an empty document.
-function buildReadingsPdfFor(person, assignments, esvText) {
-  var blocks = [], any = false;
-  // No "Readings" title or reader's name here on purpose — this sheet gets
-  // reprinted every week and the date/role line on each block already says
-  // who it's for; a running title just ate space better spent on line spacing.
-  blocks.push({ text: 'Timothy Lutheran Church', size: 9, bold: true, spaceAfter: 10 });
-
-  (assignments || []).forEach(function(a) {
-    var rd = a.dateISO ? getReadingsForDate(a.dateISO) : null;
-    var items = readingsForRole(a.role, rd);
-    if (!items.length) return;
-    var svcLabel = a.svc === 'both services' ? 'Both Services' : a.svc;
-    blocks.push({ text: a.date + '  \\u00b7  ' + svcLabel + '  \\u00b7  ' + roleLabel(a.role),
-                  size: 12, bold: true, spaceBefore: 8, spaceAfter: 8 });
-    items.forEach(function(it) {
-      var body = esvTextFor(esvText, it.ref);
-      // Crossway's "include the letters ESV with each quotation" requirement
-      // is met on the reference line instead of trailing the read-aloud text,
-      // which used to leave a reader stopping mid-breath on "(ESV)".
-      var read = body ? body.replace(/\\s*\\(ESV\\)\\s*$/, '') : '';
-      blocks.push({ text: it.label + ' \\u2014 ' + tidyReadingRef(it.ref) + (body ? ' (ESV)' : ''),
-                    size: 13, bold: true, spaceBefore: 6, spaceAfter: 6 });
-      if (read) { any = true; blocks.push({ text: read, size: 11.5, lead: 18, spaceAfter: 12 }); }
-      else      { blocks.push({ text: bibleLink(it.ref), size: 10, spaceAfter: 10 }); }
-    });
-  });
-  if (!any) return null;
-  blocks.push({ text: ESV_COPYRIGHT_NOTICE, size: 8, lead: 11, spaceBefore: 16 });
-  return buildReadingsPdf(blocks);
-}
-
-// The calendar file always goes; the readings sheet only when there is one.
-// readingsPdfAttachment returns null if no text was resolved, so a failed ESV
-// lookup silently degrades to a link rather than attaching an empty document.
+// The calendar file always goes; the reading sheets only when there are any.
+// readingSheetAttachments returns an empty list if no text was resolved, so a
+// failed ESV lookup silently degrades to links rather than attaching an empty document.
 function emailAttachments(icalB64, readingsAtt) {
   var list = [{ filename: 'worship-schedule.ics', content: icalB64 }];
-  if (readingsAtt) list.push(readingsAtt);
+  if (Array.isArray(readingsAtt)) readingsAtt.forEach(function(a) { if (a) list.push(a); });
+  else if (readingsAtt) list.push(readingsAtt);
   return list;
-}
-
-function readingsPdfAttachment(person, assignments, esvText) {
-  var pdf = buildReadingsPdfFor(person, assignments, esvText);
-  if (!pdf) return null;
-  var when = (assignments && assignments[0] && assignments[0].date) || '';
-  return {
-    filename: ('Readings ' + when).replace(/[^A-Za-z0-9 .,-]/g, '').trim() + '.pdf',
-    content:  btoa(pdf),
-  };
 }
 
 // ── Office copy: the printable sheet, emailed ─────────────────────────────
@@ -5519,7 +5428,7 @@ function sendReminderEmails() {
                       .map(function(pid){ return { assignments: personAssignments[pid] }; });
   var readingsMode = readingsModeNow();
   var chain = esvWantedNow()
-    ? esvFetchPassages(esvRefsForTasks(_esvTasks)).then(function(m){ _esvText = m; })
+    ? esvFetchPassages(esvRefsForTasks(_esvTasks), readingsModeIsPdf(readingsMode) ? 'lines' : '').then(function(m){ _esvText = m; })
     : Promise.resolve();
 
   pids.forEach(function(pid) {
@@ -5606,8 +5515,8 @@ function sendReminderEmails() {
             html:     buildHtmlEmail(person, assignments, s.replyTo || '', token, _rsvpBase,
                         readingsMode === 'inline' ? _esvText : null),
             reply_to: s.replyTo || '',
-            attachments: emailAttachments(icalB64, readingsMode === 'pdf'
-                           ? readingsPdfAttachment(person, assignments, _esvText) : null),
+            attachments: emailAttachments(icalB64, readingsModeIsPdf(readingsMode)
+                           ? readingSheetAttachments(person, assignments, _esvText, readingsMode) : null),
           }),
         })
           .then(function(r) {
@@ -5830,7 +5739,9 @@ function renderReminderList(weekFilter) {
 
 var READINGS_MODE_NOTES = {
   link:   'Shortest email. The reader taps through to esv.org.',
-  pdf:    'The email stays short and the words come as a printable sheet \\u2014 good for the lectern, and for a phone with poor signal.',
+  pdf:    'Two printable PDFs: a two-sided sheet (Old Testament on the front, the other readings on the back) and lectionary-style pages, one reading per page in breath lines with pronunciations for hard names.',
+  'pdf-sheet': 'One printable two-sided sheet: the Old Testament on the front, the other readings on the back.',
+  'pdf-lect':  'Lectionary-style pages: one reading per page, set in breath lines, with the announcement to read and pronunciations for hard names.',
   inline: 'Everything in the body. Four passages makes for a long email.',
 };
 
@@ -5986,7 +5897,7 @@ function _sendWeekReminders() {
   // Same as above: one resolve for the batch, before any body is built.
   var _esvText = {};
   var chain = wantEsvText
-    ? esvFetchPassages(esvRefsForTasks(tasks)).then(function(m){ _esvText = m; })
+    ? esvFetchPassages(esvRefsForTasks(tasks), readingsModeIsPdf(readingsMode) ? 'lines' : '').then(function(m){ _esvText = m; })
     : Promise.resolve();
 
   tasks.forEach(function(task) {
@@ -6056,8 +5967,8 @@ function _sendWeekReminders() {
             html:        buildHtmlEmail(person, assignments, s.replyTo || '', token, _rsvpBase,
                            readingsMode === 'inline' ? _esvText : null),
             reply_to:    s.replyTo || '',
-            attachments: emailAttachments(icalB64, readingsMode === 'pdf'
-                             ? readingsPdfAttachment(person, assignments, _esvText) : null),
+            attachments: emailAttachments(icalB64, readingsModeIsPdf(readingsMode)
+                             ? readingSheetAttachments(person, assignments, _esvText, readingsMode) : null),
           }),
         })
           .then(function(r) {
