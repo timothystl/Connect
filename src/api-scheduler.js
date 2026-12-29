@@ -1142,8 +1142,20 @@ export async function handleEsvPassage(req, env, url) {
   api.searchParams.set('include-headings', 'false');
   api.searchParams.set('include-short-copyright', 'true');     // the "(ESV)" on each quotation
   api.searchParams.set('include-copyright', 'false');          // full notice printed once instead
-  api.searchParams.set('indent-paragraphs', '0');
-  api.searchParams.set('indent-poetry-lines', '2');
+  // layout=lines is for the reading sheets, which set paragraphs and poetry on
+  // their own lines: the indentation tells them which is which (prose at 2
+  // spaces, poetry at multiples of 4, set-off lines at 20 or more). The email
+  // body keeps its flatter default.
+  if (url.searchParams.get('layout') === 'lines') {
+    api.searchParams.set('indent-paragraphs', '2');
+    api.searchParams.set('indent-poetry-lines', '4');
+    api.searchParams.set('indent-declares', '40');
+    api.searchParams.set('indent-psalm-doxology', '30');
+    api.searchParams.set('line-length', '0');
+  } else {
+    api.searchParams.set('indent-paragraphs', '0');
+    api.searchParams.set('indent-poetry-lines', '2');
+  }
 
   let res;
   try {

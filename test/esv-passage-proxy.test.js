@@ -147,4 +147,24 @@ describe('ESV passage proxy', () => {
     await call({ ESV_API_KEY: 'k' }, 'Isaiah 2:1-5');
     expect(calls).toHaveLength(2);
   });
+
+  it('keeps the email body flat by default, but indents for the reading sheets', async () => {
+    // The sheets tell prose from poetry by indentation (prose at 2 spaces,
+    // poetry at multiples of 4), so layout=lines asks for exactly that; every
+    // other caller keeps the flatter text the email body was built around.
+    const calls = stubFetch(() => okResponse({ passages: ['x'] }));
+    await call({ ESV_API_KEY: 'k' }, 'Isaiah 2:1-5');
+    await handleEsvPassage({}, { ESV_API_KEY: 'k' },
+      new URL('https://connect.timothystl.org/esv/passage?q=Isaiah+2%3A1-5&layout=lines'));
+    const flat = new URL(calls[0].url).searchParams, lines = new URL(calls[1].url).searchParams;
+    expect(flat.get('indent-paragraphs')).toBe('0');
+    expect(flat.get('indent-poetry-lines')).toBe('2');
+    expect(lines.get('indent-paragraphs')).toBe('2');
+    expect(lines.get('indent-poetry-lines')).toBe('4');
+    expect(lines.get('line-length')).toBe('0');
+    // Everything else is the same request: no verse numbers, no headings, "(ESV)".
+    ['include-verse-numbers', 'include-headings', 'include-footnotes', 'include-short-copyright', 'include-copyright']
+      .forEach((k) => expect(lines.get(k)).toBe(flat.get(k)));
+    expect(lines.get('q')).toBe('Isaiah 2:1-5');
+  });
 });

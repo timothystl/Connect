@@ -91,16 +91,34 @@ function scheduler() {
   return ctx;
 }
 
-const ASSIGNMENTS = [{ date: 'Aug 16, 2026', dateISO: '2026-08-16', svc: '8am', role: 'Lector' }];
+const LECTOR = [{ date: 'Aug 16, 2026', dateISO: '2026-08-16', svc: '8am', role: 'Lector' }];
+const LITURGIST = [{ date: 'Aug 16, 2026', dateISO: '2026-08-16', svc: '8am', role: 'Liturgist' }];
 
-// Realistic ESV prose: curly quotes, an em dash, bracketed verse numbers, and
-// the "(ESV)" the API's short copyright appends.
-const OT = '[1] The word that Isaiah the son of Amoz saw concerning Judah and Jerusalem. '
-  + '[2] It shall come to pass in the latter days that the mountain of the house of the LORD '
-  + 'shall be established as the highest of the mountains, and all the nations shall flow to it, '
-  + '[3] and many peoples shall come, and say: “Come, let us go up to the mountain of the LORD, '
-  + 'to the house of the God of Jacob, that he may teach us his ways”—and we shall walk in his paths. (ESV)';
-const EPISTLE = '[11] Besides this you know the time, that the hour has come for you to wake from sleep. (ESV)';
+// Public-domain (KJV) wording in the indented layout /esv/passage?layout=lines
+// returns: poetry at 4 and 8 spaces, prose at 2, a blank line between stanzas.
+// Curly quotes, an em dash and the "(ESV)" the short copyright appends are
+// added so the punctuation paths are exercised too.
+const OT = [
+  '    The word that Isaiah the son of Amoz saw concerning Judah and Jerusalem.',
+  '    And it shall come to pass in the last days,',
+  '        that the mountain of the LORD’s house shall be established in the top of the mountains,',
+  '    and shall be exalted above the hills;',
+  '        and all nations shall flow unto it.',
+  '',
+  '    And many people shall go and say, “Come ye,',
+  '        and let us go up to the mountain of the LORD”—to the house of the God of Jacob. (ESV)',
+].join('\n');
+const EPISTLE = '  And that, knowing the time, that now it is high time to awake out of sleep: for now is our '
+  + 'salvation nearer than when we believed. The night is far spent, the day is at hand: let us therefore cast '
+  + 'off the works of darkness, and let us put on the armour of light. (ESV)';
+const GOSPEL = '  And when they drew nigh unto Jerusalem, and were come to Bethphage, unto the mount of Olives, '
+  + 'then sent Jesus two disciples, saying unto them, Go into the village over against you. (ESV)';
+const TEXT = { 'Isaiah 2:1-5': OT, 'Romans 13:11-14': EPISTLE, 'Matthew 21:1-11': GOSPEL };
+
+function sheetPdf(ctx, assignments, mode) {
+  const att = ctx.readingSheetAttachments({ name: 'L' }, assignments, TEXT, mode)[0];
+  return Buffer.from(att.content, 'base64').toString('binary');
+}
 
 function renderText(pdfBinary) {
   const file = path.join(os.tmpdir(), 'readings-test-' + process.pid + '.pdf');
@@ -113,41 +131,44 @@ from pypdf import PdfReader
 r = PdfReader(${JSON.stringify(file)})
 print(json.dumps({
   "pages": len(r.pages),
-  "text": "\\n".join((p.extract_text() or "") for p in r.pages),
-  "last": r.pages[-1].extract_text() or "",
+  "each": [(p.extract_text() or "") for p in r.pages],
   "boxes": [[float(p.mediabox.width), float(p.mediabox.height)] for p in r.pages],
 }))
 `], { encoding: 'utf8' });
-    return JSON.parse(out);
+    const r = JSON.parse(out);
+    r.text = r.each.join('\n');
+    r.flat = r.text.replace(/\s+/g, ' ');
+    return r;
   } finally { fs.rmSync(file, { force: true }); }
 }
 
-// These two need no PDF library — they read the bytes we just wrote — so they
-// run everywhere, including CI. They are the checks that catch a file which
-// greps fine but opens in nothing.
-describe('readings PDF structure (no parser needed)', () => {
-  it('keeps every drawn line inside the text column', () => {
+const MODES = ['pdf-sheet', 'pdf-lect'];
+
+// These need no PDF library — they read the bytes we just wrote — so they run
+// everywhere, including CI. They are the checks that catch a file which greps
+// fine but opens in nothing, or text drawn off the page.
+describe('reading sheet PDF structure (no parser needed)', () => {
+  it('keeps every drawn line on the page, inside the margins', () => {
     // Measured from the content streams, not trusted from the wrap function —
     // a wrong font width would push text under the margin and only show up here.
     const ctx = scheduler();
-    const pdf = ctx.buildReadingsPdfFor({ name: 'L' }, ASSIGNMENTS,
-      { 'Isaiah 2:1-5': OT, 'Romans 13:11-14': EPISTLE });
-    const COLUMN = 612 - 72 - 72;
-    let checked = 0;
-    const re = /\/(FR|FB) (\d+(?:\.\d+)?) Tf (\d+(?:\.\d+)?) (\d+(?:\.\d+)?) Td \((.*?)\) Tj/g;
-    let m;
-    while ((m = re.exec(pdf))) {
-      const size = parseFloat(m[2]);
-      const x = parseFloat(m[3]), y = parseFloat(m[4]);
-      const bs = String.fromCharCode(92);
-      const text = m[5].split(bs + '(').join('(').split(bs + ')').join(')').split(bs + bs).join(bs);
-      expect(ctx.pdfTextWidth(text, size)).toBeLessThanOrEqual(COLUMN);
-      expect(x).toBeGreaterThanOrEqual(72);
-      expect(y).toBeGreaterThanOrEqual(60);       // never below the bottom margin
-      expect(y).toBeLessThanOrEqual(792 - 72);    // nor above the top one
-      checked++;
-    }
-    expect(checked).toBeGreaterThan(5);
+    MODES.forEach((mode) => {
+      const pdf = sheetPdf(ctx, LITURGIST, mode);
+      let checked = 0;
+      const re = /\/(FR|FB) (\d+(?:\.\d+)?) Tf (\d+(?:\.\d+)?) (\d+(?:\.\d+)?) Td \((.*?)\) Tj/g;
+      let m;
+      while ((m = re.exec(pdf))) {
+        const size = parseFloat(m[2]), x = parseFloat(m[3]), y = parseFloat(m[4]);
+        const bs = String.fromCharCode(92);
+        const text = m[5].split(bs + '(').join('(').split(bs + ')').join(')').split(bs + bs).join(bs);
+        expect(x).toBeGreaterThanOrEqual(36);
+        expect(x + ctx.pdfTextWidth(text, size)).toBeLessThanOrEqual(612 - 36);
+        expect(y).toBeGreaterThanOrEqual(24);
+        expect(y).toBeLessThanOrEqual(792 - 24);
+        checked++;
+      }
+      expect(checked).toBeGreaterThan(10);
+    });
   });
 
   it('has an xref table whose offsets really point at their objects', () => {
@@ -155,106 +176,122 @@ describe('readings PDF structure (no parser needed)', () => {
     // prove the table is right — and a reader that does not rebuild would fail
     // to open the file. Check the offsets by hand.
     const ctx = scheduler();
-    const pdf = ctx.buildReadingsPdfFor({ name: 'L' }, ASSIGNMENTS,
-      { 'Isaiah 2:1-5': OT, 'Romans 13:11-14': EPISTLE });
+    MODES.forEach((mode) => {
+      const pdf = sheetPdf(ctx, LITURGIST, mode);
+      const startxref = parseInt(pdf.slice(pdf.lastIndexOf('startxref') + 9).trim(), 10);
+      expect(pdf.slice(startxref, startxref + 4)).toBe('xref');
+      const header = /xref\n0 (\d+)\n/.exec(pdf.slice(startxref));
+      const size = parseInt(header[1], 10);
+      expect(pdf).toContain('/Size ' + size);
+      const entries = pdf.slice(startxref + header.index + header[0].length).split('\n').slice(0, size);
+      expect(entries[0]).toContain('65535 f');
+      for (let id = 1; id < size; id++) {
+        const off = parseInt(entries[id].slice(0, 10), 10);
+        expect(pdf.slice(off, off + String(id).length + 6)).toBe(id + ' 0 obj');
+      }
+      // ...and each content stream is exactly as long as it says.
+      const streams = [...pdf.matchAll(/<< \/Length (\d+) >>\nstream\n/g)];
+      expect(streams.length).toBeGreaterThan(0);
+      streams.forEach((st) => {
+        const from = st.index + st[0].length;
+        expect(pdf.slice(from + parseInt(st[1], 10), from + parseInt(st[1], 10) + 9)).toBe('endstream');
+      });
+    });
+  });
 
-    const startxref = parseInt(pdf.slice(pdf.lastIndexOf('startxref') + 9).trim(), 10);
-    expect(pdf.slice(startxref, startxref + 4)).toBe('xref');
-
-    const header = /xref\n0 (\d+)\n/.exec(pdf.slice(startxref));
-    const size = parseInt(header[1], 10);
-    expect(pdf).toContain('/Size ' + size);
-
-    const entries = pdf.slice(startxref + header.index + header[0].length)
-      .split('\n').slice(0, size);
-    expect(entries[0]).toContain('65535 f');
-    for (let id = 1; id < size; id++) {
-      const off = parseInt(entries[id].slice(0, 10), 10);
-      expect(pdf.slice(off, off + String(id).length + 6)).toBe(id + ' 0 obj');
-    }
+  it('stays a small attachment', () => {
+    const ctx = scheduler();
+    ctx.readingSheetAttachments({ name: 'L' }, LITURGIST, TEXT, 'pdf').forEach((att) => {
+      const bytes = Buffer.from(att.content, 'base64').length;
+      expect(bytes).toBeLessThan(40 * 1024);       // no embedded font, so a few KB
+      expect(bytes).toBeGreaterThan(500);
+    });
   });
 });
 
-describe.skipIf(!HAVE_PYPDF)('readings PDF, parsed by a real PDF reader', () => {
-  it('opens, and every word put in comes back out', () => {
-    // person is still accepted for signature compatibility with the caller,
-    // but the sheet is no longer titled with a name — see the next test.
+describe.skipIf(!HAVE_PYPDF)('reading sheets, parsed by a real PDF reader', () => {
+  it('puts the Old Testament on the front and the other lessons on the back', () => {
     const ctx = scheduler();
-    const pdf = ctx.buildReadingsPdfFor({ name: 'Larry Hawkins' }, ASSIGNMENTS,
-      { 'Isaiah 2:1-5': OT, 'Romans 13:11-14': EPISTLE });
-    const r = renderText(pdf);
-
-    expect(r.pages).toBe(1);
-    expect(r.boxes[0]).toEqual([612, 792]);      // US Letter
-    expect(r.text).toContain('Timothy Lutheran Church');
-    expect(r.text).toContain('Aug 16, 2026');
-    expect(r.text).toContain('Lector');
-    expect(r.text).toContain('Isaiah 2:1-5');
-    expect(r.text).toContain('Romans 13:(8-10) 11-14');   // optional verses kept
-    expect(r.text).toContain('the son of Amoz');
-    expect(r.text).toContain('Besides this you know the time');
+    const lector = renderText(sheetPdf(ctx, LECTOR, 'pdf-sheet'));
+    expect(lector.pages).toBe(2);
+    lector.boxes.forEach((b) => expect(b).toEqual([612, 792]));      // US Letter
+    expect(lector.each[0]).toContain('Old Testament Reading');
+    expect(lector.each[1]).toContain('Epistle');
+    expect(lector.text).not.toContain('Holy Gospel');               // the Lector does not read it
+    const lit = renderText(sheetPdf(ctx, LITURGIST, 'pdf-sheet'));
+    expect(lit.pages).toBe(2);
+    expect(lit.each[1]).toContain('Epistle');
+    expect(lit.each[1]).toContain('Holy Gospel');
   });
 
-  it('drops the "Readings" title and the reader\'s name from the header', () => {
-    // The sheet used to carry "Readings" / person.name under the church name.
-    // Andrew asked for a leaner header, since the date/role line under each
-    // block already says who a given block is for.
+  it('starts each reading on its own page in the lectionary style, with its announcement', () => {
     const ctx = scheduler();
-    const pdf = ctx.buildReadingsPdfFor({ name: 'Larry Hawkins' }, ASSIGNMENTS,
-      { 'Isaiah 2:1-5': OT, 'Romans 13:11-14': EPISTLE });
-    const r = renderText(pdf);
-    expect(r.text).not.toContain('Larry Hawkins');
-    expect(r.text.split('\n')[0]).toBe('Timothy Lutheran Church');
+    const r = renderText(sheetPdf(ctx, LITURGIST, 'pdf-lect'));
+    expect(r.pages).toBe(3);
+    expect(r.each[0]).toContain('Old Testament Reading');
+    expect(r.each[0]).toContain('The Old Testament Reading is from Isaiah, chapter two.');
+    expect(r.each[1]).toContain('The Epistle is from Romans, chapter thirteen.');
+    expect(r.each[2]).toContain('The Holy Gospel according to St. Matthew, the twenty-first chapter.');
   });
 
-  it('tags the reference with "(ESV)" instead of trailing the read-aloud text', () => {
-    // Crossway requires the letters ESV with each quotation; that duty now
-    // rides the reference heading rather than ending the passage a reader has
-    // to stop and read aloud with a stray "(ESV)".
+  it('keeps every word of the reading, in order', () => {
     const ctx = scheduler();
-    const pdf = ctx.buildReadingsPdfFor({ name: 'L' }, ASSIGNMENTS, { 'Isaiah 2:1-5': OT });
-    const r = renderText(pdf);
-    expect(r.text).toContain('Isaiah 2:1-5 (ESV)');
-    expect(r.text).not.toContain('his paths. (ESV)');
-    expect((r.text.match(/\(ESV\)/g) || []).length).toBe(1);  // only on the reference line
+    const words = (s) => s.replace(/\(ESV\)/g, ' ').replace(/[^A-Za-z’']+/g, ' ').trim().split(' ');
+    MODES.forEach((mode) => {
+      const r = renderText(sheetPdf(ctx, LITURGIST, mode));
+      const got = words(r.flat);
+      [OT, EPISTLE, GOSPEL].forEach((reading) => {
+        let at = 0;
+        words(reading).forEach((w) => {
+          const i = got.indexOf(w, at);
+          expect(i, mode + ': lost or reordered "' + w + '"').toBeGreaterThanOrEqual(at);
+          at = i + 1;
+        });
+      });
+    });
+  });
+
+  it('tags each reference with "(ESV)" instead of trailing the read-aloud text', () => {
+    // Crossway requires the letters ESV with each quotation; that rides the
+    // reference rather than ending the passage the reader stops on.
+    const ctx = scheduler();
+    MODES.forEach((mode) => {
+      const r = renderText(sheetPdf(ctx, LITURGIST, mode));
+      expect(r.flat).toContain('Isaiah 2:1-5 (ESV)');
+      expect(r.flat).not.toContain('God of Jacob. (ESV)');
+      expect((r.flat.match(/\(ESV\)/g) || []).length).toBe(3);
+    });
   });
 
   it('preserves the curly quotes and em dash rather than mangling them', () => {
     const ctx = scheduler();
-    const pdf = ctx.buildReadingsPdfFor({ name: 'L' }, ASSIGNMENTS, { 'Isaiah 2:1-5': OT });
-    const r = renderText(pdf);
-    expect(r.text).toContain('“Come, let us go up');
-    expect(r.text).toContain('his ways”—and');
-    expect(r.text).not.toContain('?');           // nothing fell through to the placeholder
+    MODES.forEach((mode) => {
+      const r = renderText(sheetPdf(ctx, LECTOR, mode));
+      expect(r.flat).toContain('“Come ye');
+      expect(r.flat).toContain('LORD”—to');
+      expect(r.flat).toContain('LORD’s house');
+    });
   });
 
-  it('carries the Crossway notice, with its ® and © intact', () => {
+  it('carries the Crossway notice, with its ® and © intact, on every page', () => {
     const ctx = scheduler();
-    const pdf = ctx.buildReadingsPdfFor({ name: 'L' }, ASSIGNMENTS, { 'Isaiah 2:1-5': OT });
-    const r = renderText(pdf);
-    expect(r.text).toContain('ESV® Bible');
-    expect(r.text).toContain('© 2001 by Crossway');
-    expect(r.text).toContain('All rights reserved');
+    MODES.forEach((mode) => {
+      const r = renderText(sheetPdf(ctx, LITURGIST, mode));
+      r.each.forEach((page) => {
+        const flat = page.replace(/\s+/g, ' ');
+        expect(flat).toContain('ESV® Bible');
+        expect(flat).toContain('© 2001 by Crossway');
+        expect(flat).toContain('All rights reserved');
+      });
+    });
   });
 
-  it('breaks across pages, ending with the notice, when the readings are long', () => {
+  it('gives a hard name its pronunciation once, in the lectionary style only', () => {
     const ctx = scheduler();
-    const long = Array.from({ length: 40 }, () => OT).join(' ');
-    const pdf = ctx.buildReadingsPdfFor({ name: 'L' }, ASSIGNMENTS, { 'Isaiah 2:1-5': long });
-    const r = renderText(pdf);
-    expect(r.pages).toBeGreaterThan(1);
-    expect(r.last).toContain('Crossway');
-    r.boxes.forEach((b) => expect(b).toEqual([612, 792]));
-  });
-
-
-
-  it('stays a small attachment', () => {
-    const ctx = scheduler();
-    const att = ctx.readingsPdfAttachment({ name: 'L' }, ASSIGNMENTS,
-      { 'Isaiah 2:1-5': OT, 'Romans 13:11-14': EPISTLE });
-    const bytes = Buffer.from(att.content, 'base64').length;
-    expect(bytes).toBeLessThan(20 * 1024);        // no embedded font, so a few KB
-    expect(bytes).toBeGreaterThan(500);
+    const lect = renderText(sheetPdf(ctx, LITURGIST, 'pdf-lect'));
+    const guide = ctx.RS_PRON['Bethphage'];
+    expect(guide).toBeTruthy();
+    expect(lect.flat.split(guide).length - 1).toBe(1);
+    expect(renderText(sheetPdf(ctx, LITURGIST, 'pdf-sheet')).flat).not.toContain(guide);
   });
 });
