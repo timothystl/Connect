@@ -115,7 +115,8 @@ binding = "PHOTOS"
 bucket_name = "timothy-connect-photos"
 
 [triggers]
-crons = ["0 14 * * *"]
+# Daily communications/maintenance; independent midnight Central year-end capture + retries.
+crons = ["0 14 * * *", "0,5,10,15 6 1 1 *"]
 
 # Accounting cutover destination; people, Giving, and QuickBooks credentials retain DB.
 [[d1_databases]]

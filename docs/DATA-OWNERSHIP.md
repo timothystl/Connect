@@ -63,11 +63,16 @@ database mapping, or production identity traffic.
 
 ## Annual report
 
-Connect owns the annual report (`annual_reports`, `annual_report_sections`; photos in R2 under
+Connect owns the annual report (`annual_reports`, `annual_report_sections`, `annual_membership_snapshots`; photos in R2 under
 `annual-report/<year>/`). Membership, register, giving and attendance figures are copied in from
 Connect when a report is started or refreshed, and can be typed over. Assets, income and expenses are
-typed in from Finance's reports; there is no feed. Saved tables are a snapshot: last year's report supplies
-this year's comparison column for counts Connect only knows as of today. Readers need Reports; writers
+typed in from Finance's reports; there is no feed. Baptized members, confirmed members and distinct
+member households are captured once at midnight Central on January 1 for the year just ended, whether
+or not a report has been started. The snapshot is independent of report drafts and contains the actual
+capture timestamp. Existing reports are updated in their blank or automatic cells; typed overrides are
+preserved. Starting or refreshing a report uses the snapshot for either year when available. Older
+years without a capture use the previous saved report for comparison or require verified manual
+values; today's directory is not used for past years. Readers need Reports; writers
 also need Directory edit. Giving and finance tables are withheld from roles without those permissions.
 
 ## Giving import interface

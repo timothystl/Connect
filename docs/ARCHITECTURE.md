@@ -10,7 +10,10 @@ The production Worker `timothy-connect` starts at `connect-worker.js` and serves
 - embedded Giving, legacy Finance, and Scheduler modules.
 
 Production binds D1 `timothy-connect-db` as `DB`, KV `timothy-connect-kv` as `KV`, R2
-`timothy-connect-photos` as `PHOTOS`, and a daily 14:00 UTC cron. `wrangler.toml` is the source
+`timothy-connect-photos` as `PHOTOS`, a daily 14:00 UTC cron, and a separate January 1 06:00 UTC
+(midnight Central) membership snapshot cron with retries at 06:05, 06:10 and 06:15. Capture is
+idempotent by report year and will not invent a historical count after the 30-minute capture window.
+`wrangler.toml` is the source
 configuration; live attachment still outranks prose.
 
 There is no staging copy. Connect staging (`timothy-connect-staging`, formerly `breeze-proxy-worker-staging`)
