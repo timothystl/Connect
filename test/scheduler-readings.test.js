@@ -765,7 +765,7 @@ describe('reading sheet attachments', () => {
       expect(count).toBeGreaterThan(1);
       expect(pdf).toContain('/Count ' + count);
     });
-  });
+  }, 20000); // Two 3,000-word PDF layouts exceed five seconds on shared runners.
 
   it('carries the Crossway notice on every page', () => {
     const { ctx } = ready();
